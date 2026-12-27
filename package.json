@@ -1,0 +1,42 @@
+{
+  "name": "ksg-certificate-management-system",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Kenya School of Government (Embu Campus Pilot) Online Certificate Management System",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "dev:server": "node server/index.mjs",
+    "dev:local": "concurrently -n \"API,WEB\" -c \"blue,green\" \"node server/index.mjs\" \"vite\"",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "lint": "tsc --noEmit",
+    "seed:supabase": "node scripts/seed-supabase.mjs",
+    "test:workflow": "node scripts/verify-workflow.mjs"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "2.49.4",
+    "lucide-react": "0.511.0",
+    "node-forge": "1.3.1",
+    "pdf-lib": "1.17.1",
+    "qrcode": "1.5.4",
+    "react": "19.1.0",
+    "react-dom": "19.1.0",
+    "react-router-dom": "7.6.0",
+    "read-excel-file": "5.8.7",
+    "recharts": "2.15.3"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.1.7",
+    "@types/node": "22.15.21",
+    "@types/node-forge": "1.3.14",
+    "@types/qrcode": "1.5.5",
+    "@types/react": "19.1.5",
+    "@types/react-dom": "19.1.5",
+    "@vitejs/plugin-react": "4.5.0",
+    "concurrently": "9.1.2",
+    "tailwindcss": "4.1.7",
+    "typescript": "5.8.3",
+    "vite": "6.3.5"
+  }
+}

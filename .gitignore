@@ -1,0 +1,14 @@
+node_modules
+dist
+.env
+.env.local
+server/data/*.db
+server/data/*.db-shm
+server/data/*.db-wal
+server/storage/signatures/*
+server/storage/certificates/*
+server/keys/*
+!server/storage/.gitkeep
+.vercel
+.netlify
+*.log
