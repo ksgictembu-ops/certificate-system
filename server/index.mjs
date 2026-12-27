@@ -6,8 +6,9 @@
 
 import http from 'node:http';
 import fs from 'node:fs';
+import path from 'node:path';
 import crypto from 'node:crypto';
-import { URL } from 'node:url';
+import { URL, fileURLToPath } from 'node:url';
 import {
   db,
   initSchema,
@@ -31,7 +32,49 @@ import {
 } from './crypto-pdf.mjs';
 
 const PORT = Number(process.env.API_PORT || 4000);
-const PUBLIC_APP_URL = process.env.VITE_PUBLIC_APP_URL || 'http://localhost:5173';
+const DEFAULT_PUBLIC_APP_URL = process.env.VITE_PUBLIC_APP_URL || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : 'http://localhost:5173');
+const SESSION_SECRET = process.env.KSG_SESSION_SECRET || 'ksg-ocms-embu-pilot-hmac-secret-2026-v1';
+const revokedTokens = new Set();
+
+function resolvePublicAppUrl(req) {
+  if (process.env.VITE_PUBLIC_APP_URL) return process.env.VITE_PUBLIC_APP_URL;
+  const host = req?.headers?.['x-forwarded-host'] || req?.headers?.host;
+  if (host) {
+    const proto = req?.headers?.['x-forwarded-proto'] || (String(host).includes('localhost') || String(host).startsWith('127.0.0.1') ? 'http' : 'https');
+    return `${proto}://${host}`;
+  }
+  return DEFAULT_PUBLIC_APP_URL;
+}
+
+function issueSessionToken(user) {
+  const payload = {
+    uid: user.id,
+    email: String(user.email || '').toLowerCase(),
+    exp: Date.now() + 1000 * 60 * 60 * 12,
+    jti: crypto.randomBytes(8).toString('hex'),
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
+  return `ksg1.${encoded}.${sig}`;
+}
+
+function verifySignedSessionToken(token) {
+  if (!token || !token.startsWith('ksg1.') || revokedTokens.has(token)) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [, encoded, sig] = parts;
+  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+    if (!payload.exp || Date.now() > payload.exp) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
 
 function sendJson(res, status, data) {
   const payload = JSON.stringify(data);
@@ -56,6 +99,19 @@ function sendBinary(res, status, buffer, contentType, headers = {}) {
 }
 
 async function readBody(req, maxBytes = 12 * 1024 * 1024) {
+  // Vercel Node runtime may pre-parse JSON request bodies onto req.body
+  if (req.body !== undefined && req.body !== null) {
+    if (typeof req.body === 'object' && !Buffer.isBuffer(req.body)) {
+      return req.body;
+    }
+    const raw = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : String(req.body);
+    if (!raw.trim()) return {};
+    try {
+      return JSON.parse(raw);
+    } catch {
+      throw new Error('Invalid JSON payload');
+    }
+  }
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
@@ -82,7 +138,7 @@ async function readBody(req, maxBytes = 12 * 1024 * 1024) {
 }
 
 function getClientIp(req) {
-  return req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.socket.remoteAddress || '127.0.0.1';
+  return req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.socket?.remoteAddress || '127.0.0.1';
 }
 
 function getAuthenticatedUser(req, urlObj) {
@@ -91,22 +147,38 @@ function getAuthenticatedUser(req, urlObj) {
   if (!token && urlObj.searchParams.get('token')) {
     token = urlObj.searchParams.get('token');
   }
-  if (!token) return null;
+  if (!token || revokedTokens.has(token)) return null;
 
   const session = db
     .prepare("SELECT token, user_id, expires_at FROM auth_sessions WHERE token = ? AND expires_at > datetime('now')")
     .get(token);
-  if (!session) return null;
 
-  const user = db
-    .prepare(
-      `SELECT u.id, u.email, u.full_name, u.phone, u.staff_number, u.campus_id, u.designation, u.department, u.is_active,
-              c.name as campus_name, c.code as campus_code, c.min_payment_percentage
-         FROM users u
-         LEFT JOIN campuses c ON c.id = u.campus_id
-        WHERE u.id = ? AND u.is_active = 1`
-    )
-    .get(session.user_id);
+  let user = null;
+  if (session) {
+    user = db
+      .prepare(
+        `SELECT u.id, u.email, u.full_name, u.phone, u.staff_number, u.campus_id, u.designation, u.department, u.is_active,
+                c.name as campus_name, c.code as campus_code, c.min_payment_percentage
+           FROM users u
+           LEFT JOIN campuses c ON c.id = u.campus_id
+          WHERE u.id = ? AND u.is_active = 1`
+      )
+      .get(session.user_id);
+  } else {
+    // Stateless HMAC-signed token fallback for seamless serverless scaling / cold starts on Vercel
+    const verified = verifySignedSessionToken(token);
+    if (!verified) return null;
+    user = db
+      .prepare(
+        `SELECT u.id, u.email, u.full_name, u.phone, u.staff_number, u.campus_id, u.designation, u.department, u.is_active,
+                c.name as campus_name, c.code as campus_code, c.min_payment_percentage
+           FROM users u
+           LEFT JOIN campuses c ON c.id = u.campus_id
+          WHERE (u.id = ? OR lower(u.email) = lower(?)) AND u.is_active = 1
+          LIMIT 1`
+      )
+      .get(verified.uid, verified.email);
+  }
   if (!user) return null;
 
   const roleRows = db
@@ -506,9 +578,15 @@ async function handleRequest(req, res) {
   }
 
   const urlObj = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
-  const pathname = urlObj.pathname;
+  const rewrittenApiPath = urlObj.searchParams.get('__api_path');
+  let pathname = urlObj.pathname;
+  if (rewrittenApiPath !== null) {
+    pathname = `/api/${rewrittenApiPath.replace(/^\/+/, '')}`;
+    urlObj.searchParams.delete('__api_path');
+  }
   const method = req.method || 'GET';
   const ip = getClientIp(req);
+  const PUBLIC_APP_URL = resolvePublicAppUrl(req);
 
   try {
     // ========================================================================
@@ -697,7 +775,7 @@ async function handleRequest(req, res) {
         return sendJson(res, 403, { error: 'Account is deactivated. Contact KSG ICT Administration.' });
       }
 
-      const token = crypto.randomBytes(32).toString('hex');
+      const token = issueSessionToken(user);
       const expiresAt = new Date(Date.now() + 1000 * 60 * 60 * 12).toISOString().replace('T', ' ').slice(0, 19);
       db.prepare('INSERT INTO auth_sessions (token, user_id, expires_at) VALUES (?, ?, ?)').run(token, user.id, expiresAt);
 
@@ -759,7 +837,7 @@ async function handleRequest(req, res) {
         db.prepare('UPDATE participants SET user_id = ? WHERE id = ?').run(userId, participant.id);
       }
 
-      const token = crypto.randomBytes(32).toString('hex');
+      const token = issueSessionToken({ id: userId, email: email.trim().toLowerCase() });
       const expiresAt = new Date(Date.now() + 1000 * 60 * 60 * 12).toISOString().replace('T', ' ').slice(0, 19);
       db.prepare('INSERT INTO auth_sessions (token, user_id, expires_at) VALUES (?, ?, ?)').run(token, userId, expiresAt);
       const authUser = getAuthenticatedUser({ headers: { authorization: `Bearer ${token}` } }, urlObj);
@@ -839,6 +917,7 @@ async function handleRequest(req, res) {
     }
 
     if (pathname === '/api/auth/logout' && method === 'POST') {
+      revokedTokens.add(user.token);
       db.prepare('DELETE FROM auth_sessions WHERE token = ?').run(user.token);
       writeAudit({
         actorUserId: user.id,
@@ -4073,18 +4152,47 @@ async function handleRequest(req, res) {
   }
 }
 
+let initPromise = null;
+
+export async function ensureInitialized() {
+  if (!initPromise) {
+    initPromise = (async () => {
+      initSchema();
+      await seedDatabaseIfEmpty();
+      await ensureLowerKabeteHqSetup();
+      ensureClassesAndLecturerAssignmentsSetup();
+    })().catch((err) => {
+      initPromise = null;
+      throw err;
+    });
+  }
+  return initPromise;
+}
+
+export async function vercelHandler(req, res) {
+  try {
+    await ensureInitialized();
+    return await handleRequest(req, res);
+  } catch (err) {
+    console.error('[KSG Vercel Handler Error]', err);
+    return sendJson(res, 500, { error: err instanceof Error ? err.message : 'Server initialization error' });
+  }
+}
+
 async function start() {
-  initSchema();
-  await seedDatabaseIfEmpty();
-  await ensureLowerKabeteHqSetup();
-  ensureClassesAndLecturerAssignmentsSetup();
+  await ensureInitialized();
   const server = http.createServer(handleRequest);
   server.listen(PORT, '127.0.0.1', () => {
     console.log(`[KSG API] Kenya School of Government Certificate Server running at http://127.0.0.1:${PORT}`);
   });
 }
 
-start().catch((err) => {
-  console.error('Failed to start KSG API server:', err);
-  process.exit(1);
-});
+const isDirectEntrypoint =
+  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (isDirectEntrypoint) {
+  start().catch((err) => {
+    console.error('Failed to start KSG API server:', err);
+    process.exit(1);
+  });
+}

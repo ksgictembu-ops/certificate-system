@@ -48,12 +48,16 @@ async function localFetch<T>(path: string, options: RequestInit = {}): Promise<T
   if (token) headers.Authorization = `Bearer ${token}`;
 
   const res = await fetch(path, { ...options, headers });
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
   const text = await res.text();
+  if (contentType.includes('text/html') || text.trimStart().startsWith('<!') || text.trimStart().startsWith('<html')) {
+    throw new Error('Authentication API is temporarily unreachable. Please refresh the page or try again in a moment.');
+  }
   let json: Record<string, unknown> = {};
   try {
     json = text ? JSON.parse(text) : {};
   } catch {
-    throw new Error(text || `Request failed (${res.status})`);
+    throw new Error(`Unexpected response from server (${res.status}). Please try again.`);
   }
   if (!res.ok) {
     throw new Error((json.error as string) || `Request failed with status ${res.status}`);
@@ -136,9 +140,10 @@ export const api = {
       if (!user) throw new Error('User profile not provisioned in KSG directory.');
       return { token: data.session.access_token, user };
     }
+    setStoredToken(null);
     const resp = await localFetch<{ token: string; user: AuthUser }>('/api/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ identifier, password }),
+      body: JSON.stringify({ identifier: identifier.trim(), password }),
     });
     setStoredToken(resp.token);
     return resp;

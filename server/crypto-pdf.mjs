@@ -4,13 +4,17 @@
 // ============================================================================
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
 import QRCode from 'qrcode';
 import forge from 'node-forge';
 
-const SERVER_ROOT = path.resolve(process.cwd(), 'server');
+const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+const SERVER_ROOT = IS_SERVERLESS
+  ? path.join(os.tmpdir(), 'ksg-certificate-system')
+  : path.resolve(process.cwd(), 'server');
 const KEYS_DIR = path.join(SERVER_ROOT, 'keys');
 const SIG_DIR = path.join(SERVER_ROOT, 'storage', 'signatures');
 const CERT_DIR = path.join(SERVER_ROOT, 'storage', 'certificates');

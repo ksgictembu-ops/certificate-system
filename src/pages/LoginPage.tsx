@@ -41,7 +41,7 @@ const TRUST_BADGES = [
 ];
 
 export function LoginPage() {
-  const { login, registerParticipant } = useAuth();
+  const { user: currentUser, homeRoute, login, logout, registerParticipant } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const initialRole = searchParams.get('role') as RoleCode | null;
@@ -128,6 +128,30 @@ export function LoginPage() {
     setPassword(pass);
     setError(null);
     setPortalModalOpen(false);
+  }
+
+  async function quickSignInDemo(email: string, pass: string) {
+    setIdentifier(email);
+    setPassword(pass);
+    setError(null);
+    setSubmitting(true);
+    try {
+      if (rememberMe) {
+        try {
+          localStorage.setItem(REMEMBER_EMAIL_KEY, email.trim());
+        } catch {
+          // ignore
+        }
+      }
+      const signedInUser = await login(email, pass);
+      setPortalModalOpen(false);
+      navigate(ROLE_META[signedInUser.role]?.homeRoute || '/');
+    } catch (err) {
+      setPortalModalOpen(false);
+      setError(err instanceof Error ? err.message : 'Sign in failed. Please check your credentials.');
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   const matchedRoleMeta = initialRole && ROLE_META[initialRole] ? ROLE_META[initialRole] : null;
@@ -224,7 +248,7 @@ export function LoginPage() {
       <svg
         viewBox="0 0 180 900"
         preserveAspectRatio="none"
-        className="hidden lg:block pointer-events-none select-none absolute top-0 bottom-0 left-[46%] xl:left-[48%] w-40 h-full z-20"
+        className="hidden lg:block pointer-events-none select-none absolute top-0 bottom-0 left-[49%] xl:left-[50.5%] w-32 xl:w-36 h-full z-10"
         aria-hidden="true"
       >
         {/* Outer Gold Ribbon */}
@@ -269,7 +293,7 @@ export function LoginPage() {
         </svg>
 
         {/* Elevated White Login Card */}
-        <div className="relative z-20 w-full max-w-[435px] bg-white rounded-2xl shadow-[0_20px_55px_rgba(10,67,32,0.14)] border border-slate-200/90 px-6 sm:px-8 py-7">
+        <div className="relative z-30 w-full max-w-[435px] bg-white rounded-2xl shadow-[0_20px_55px_rgba(10,67,32,0.14)] border border-slate-200/90 px-6 sm:px-8 py-7">
           {/* Card Top KSG Logo Lockup */}
           <div className="flex flex-col items-center text-center">
             <img
@@ -285,6 +309,31 @@ export function LoginPage() {
             <Lock className="w-4 h-4 fill-white/20" />
             <span className="text-[15px] font-bold tracking-wide">Login to Your Account</span>
           </div>
+
+          {currentUser ? (
+            <div className="mt-3 p-3 rounded-lg bg-[#E7F4EC] border border-[#CBE7D6] flex items-center justify-between gap-2 text-xs text-[#0B4320]">
+              <div className="min-w-0">
+                <p className="font-bold truncate">Signed in as {currentUser.full_name}</p>
+                <p className="text-[11px] text-[#0E5528]/80 truncate">{ROLE_META[currentUser.role]?.label || currentUser.role}</p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => navigate(homeRoute)}
+                  className="px-2.5 py-1 rounded-md bg-[#0E5528] text-white font-bold hover:bg-[#0A4320] cursor-pointer"
+                >
+                  Open Portal
+                </button>
+                <button
+                  type="button"
+                  onClick={() => logout()}
+                  className="text-rose-700 font-semibold hover:underline cursor-pointer"
+                >
+                  Switch
+                </button>
+              </div>
+            </div>
+          ) : null}
 
           {matchedRoleMeta ? (
             <div className="mt-3 px-3 py-1.5 rounded-lg bg-[#E7F4EC] border border-[#CBE7D6] flex items-center justify-between text-xs text-[#0E5528]">
@@ -477,11 +526,9 @@ export function LoginPage() {
 
               <div className="space-y-2 max-h-[48vh] overflow-y-auto pr-1">
                 {DEMO_ACCOUNTS.map((acc) => (
-                  <button
+                  <div
                     key={acc.email}
-                    type="button"
-                    onClick={() => applyDemoAccount(acc.email, acc.password)}
-                    className="w-full text-left p-3 rounded-xl border border-slate-200 hover:border-[#0E5528] hover:bg-[#E7F4EC]/40 transition-all flex items-center justify-between gap-3 cursor-pointer"
+                    className="w-full text-left p-3 rounded-xl border border-slate-200 hover:border-[#0E5528] hover:bg-[#E7F4EC]/40 transition-all flex items-center justify-between gap-3"
                   >
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
@@ -495,8 +542,24 @@ export function LoginPage() {
                       </p>
                       <p className="text-[11px] text-slate-500">{acc.notes}</p>
                     </div>
-                    <span className="text-xs font-bold text-[#0E5528] shrink-0">Fill →</span>
-                  </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => applyDemoAccount(acc.email, acc.password)}
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                      >
+                        Fill
+                      </button>
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => quickSignInDemo(acc.email, acc.password)}
+                        className="px-3 py-1.5 rounded-lg bg-[#0E5528] text-white text-xs font-bold hover:bg-[#0A4320] disabled:opacity-50 cursor-pointer"
+                      >
+                        Sign In →
+                      </button>
+                    </div>
+                  </div>
                 ))}
               </div>
             </div>
