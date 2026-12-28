@@ -157,69 +157,98 @@ export function LoginPage() {
   const matchedRoleMeta = initialRole && ROLE_META[initialRole] ? ROLE_META[initialRole] : null;
 
   return (
-    <div className="min-h-screen w-full relative overflow-hidden bg-[#F2F6F3] flex flex-col lg:flex-row">
+    <div className="min-h-screen lg:h-screen w-full relative overflow-x-hidden lg:overflow-hidden bg-gradient-to-br from-[#F7FAF8] via-[#EFF4F1] to-[#E6EEE9] flex flex-col lg:flex-row">
+      {/* Subtle Architectural Background Watermark across Right Canvas */}
+      <div
+        className="pointer-events-none select-none absolute inset-0 opacity-[0.06] bg-cover bg-center grayscale z-0"
+        style={{ backgroundImage: "url('/images/ksg-login-campus.jpg')" }}
+        aria-hidden="true"
+      />
+
+      {/* Hidden SVG ClipPath matching the exact outer edge of the sweeping Gold + Forest Green S-curve */}
+      <svg width="0" height="0" className="absolute" aria-hidden="true">
+        <defs>
+          <clipPath id="ksgLoginLeftCurve" clipPathUnits="objectBoundingBox">
+            <path d="M 0,0 L 0.945,0 C 0.992,0.20 0.975,0.42 0.875,0.62 C 0.810,0.75 0.785,0.88 0.805,1 L 0,1 Z" />
+          </clipPath>
+        </defs>
+      </svg>
+
+      {/* Bottom-Right Sweeping Gold & Forest Green Corner Wave */}
+      <svg
+        viewBox="0 0 600 130"
+        preserveAspectRatio="none"
+        className="hidden lg:block pointer-events-none select-none absolute bottom-0 right-0 w-[52%] h-20 xl:h-24 z-10"
+        aria-hidden="true"
+      >
+        <path d="M0 130C210 118 425 84 600 12V130H0Z" fill="#D5A632" />
+        <path d="M70 130C275 118 465 92 600 32V130H70Z" fill="#0A4320" />
+      </svg>
+
       {/* =================================================================== */}
-      {/* LEFT SHOWCASE PANEL (~54% Desktop)                                  */}
+      {/* LEFT SHOWCASE PANEL (TRUE S-CURVE CLIPPED ON DESKTOP — ZERO SEAM)   */}
       {/* =================================================================== */}
-      <div className="relative lg:w-[55%] flex flex-col justify-between bg-white overflow-hidden">
+      <div className="relative z-20 lg:w-[58%] lg:h-full flex flex-col justify-between bg-white overflow-hidden lg:[clip-path:url(#ksgLoginLeftCurve)]">
         {/* Top White / Soft Sky Branding Band */}
-        <div className="relative z-20 bg-gradient-to-b from-white via-white/95 to-[#EBF3FA]/80 px-6 sm:px-10 pt-5 pb-4">
+        <div className="relative z-20 bg-gradient-to-b from-white via-white to-[#EDF4FA]/90 px-6 sm:px-10 lg:pr-24 pt-3.5 xl:pt-5 pb-2.5 xl:pb-3.5 shrink-0">
           <Link to="/" className="inline-flex flex-col items-start group">
             <img
               src="/images/ksg-logo.png"
               alt="Kenya School of Government"
-              className="h-16 sm:h-20 w-auto object-contain"
+              decoding="async"
+              fetchPriority="high"
+              className="h-12 sm:h-14 xl:h-16 w-auto object-contain"
             />
-            <GoldSwoosh className="w-48 sm:w-56 h-2.5 mt-1" />
+            <GoldSwoosh className="w-40 sm:w-48 xl:w-52 h-2 mt-1" />
           </Link>
         </div>
 
         {/* Middle Sunlit Embu Campus Architectural Photo */}
-        <div className="relative flex-1 min-h-[220px] sm:min-h-[280px] lg:min-h-[300px] bg-[#0B4A22]">
+        <div className="relative flex-1 min-h-[175px] sm:min-h-[210px] lg:min-h-0 bg-[#0B4A22] overflow-hidden">
           <img
             src="/images/ksg-login-campus.jpg"
             alt="Kenya School of Government Embu Campus"
             decoding="async"
             fetchPriority="high"
-            className="w-full h-full object-cover object-center"
+            className="w-full h-full object-cover object-[42%_38%]"
           />
           {/* Subtle Top Feather Into Header Sky */}
           <div
-            className="absolute inset-x-0 top-0 h-10 pointer-events-none"
-            style={{ background: 'linear-gradient(180deg, rgba(235,243,250,0.9) 0%, rgba(235,243,250,0) 100%)' }}
+            className="absolute inset-x-0 top-0 h-8 pointer-events-none"
+            style={{ background: 'linear-gradient(180deg, rgba(237,244,250,0.92) 0%, rgba(237,244,250,0) 100%)' }}
           />
         </div>
 
         {/* Lower Deep Forest Green Curved Swoop Overlay */}
-        <div className="relative z-20 bg-gradient-to-br from-[#0D5428] via-[#09431F] to-[#063116] text-white -mt-12 sm:-mt-16 pt-12 sm:pt-14 pb-6 px-6 sm:px-10">
-          {/* Convex Green Top Wave Cutout */}
+        <div className="relative z-20 bg-gradient-to-b from-[#0B4A22] via-[#083C1C] to-[#062F15] text-white -mt-9 sm:-mt-11 pt-7 xl:pt-9 pb-4 xl:pb-5 px-6 sm:px-10 lg:pr-28 xl:pr-32 shrink-0">
+          {/* Seamless Convex Green Top Wave Cutout (exact color match to top of gradient) */}
           <svg
             viewBox="0 0 800 90"
             preserveAspectRatio="none"
-            className="absolute -top-12 sm:-top-16 left-0 w-full h-14 sm:h-18 pointer-events-none select-none"
+            className="absolute -top-9 sm:-top-11 left-0 w-full h-10 sm:h-12 pointer-events-none select-none block"
             aria-hidden="true"
           >
-            <path d="M0 18C180 -10 420 12 630 58C705 74 755 84 800 90H0V18Z" fill="#0D5428" />
+            <path d="M0 24C190 -8 430 10 650 56C720 71 765 82 800 90H0V24Z" fill="#0B4A22" />
           </svg>
 
-          <div className="relative max-w-xl">
-            <h1 className="text-3xl sm:text-[42px] font-extrabold leading-[1.08] tracking-tight font-display">
+          <div className="relative max-w-lg">
+            <h1 className="text-2xl sm:text-3xl xl:text-[38px] font-extrabold leading-[1.07] tracking-tight font-display">
               <span className="block text-white">Online Certificate</span>
               <span className="block text-[#F5D03B]">Management System</span>
             </h1>
-            <p className="mt-3 text-sm sm:text-[16px] italic font-medium text-white/95 leading-snug max-w-md">
+            <p className="mt-2 xl:mt-2.5 text-xs sm:text-sm xl:text-[15px] italic font-medium text-white/95 leading-snug max-w-md">
               Digitizing Certificate Issuance for a More Efficient and Transparent Service Delivery.
             </p>
-            <div className="w-20 h-[2.5px] bg-[#F5D03B] mt-3.5 rounded-full" />
+            <div className="w-16 h-[2.5px] bg-[#F5D03B] mt-2.5 xl:mt-3 rounded-full" />
 
-            {/* 4 Gold-Ringed Circular Feature Badges */}
-            <div className="mt-6 grid grid-cols-2 sm:grid-cols-4 gap-4 max-w-lg">
+            {/* 4 Gold-Ringed Circular Feature Badges — Always Visible Above the Fold */}
+            <div className="mt-4 xl:mt-5 grid grid-cols-2 sm:grid-cols-4 gap-2.5 xl:gap-3.5 max-w-[440px]">
               {TRUST_BADGES.map((item) => (
                 <div key={item.label} className="flex flex-col items-center text-center">
-                  <div className="w-12 h-12 rounded-full border-2 border-[#E7BC3B] bg-white/5 flex items-center justify-center shadow-xs">
+                  <div className="w-10 h-10 xl:w-11 xl:h-11 rounded-full border-2 border-[#E7BC3B] bg-white/5 flex items-center justify-center shadow-xs">
                     {item.icon}
                   </div>
-                  <span className="mt-2 text-xs font-semibold text-white/95 whitespace-pre-line leading-tight">
+                  <span className="mt-1.5 text-[11px] xl:text-xs font-semibold text-white/95 whitespace-pre-line leading-tight">
                     {item.label}
                   </span>
                 </div>
@@ -229,91 +258,79 @@ export function LoginPage() {
         </div>
 
         {/* Bottom Left Campus & Website Footer Bar */}
-        <div className="relative z-20 bg-[#052912] border-t border-[#C89B2B]/60 px-6 sm:px-10 py-3.5 text-xs text-white/90 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3 sm:gap-4">
+        <div className="relative z-20 bg-[#052912] border-t border-[#C89B2B]/60 px-6 sm:px-10 lg:pr-28 py-2.5 xl:py-3 text-[11px] sm:text-xs text-white/90 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3.5">
             <span className="inline-flex items-center gap-1.5 font-medium">
-              <MapPin className="w-3.5 h-3.5 text-white" />
+              <MapPin className="w-3.5 h-3.5 text-white shrink-0" />
               Kenya School of Government – Embu Campus
             </span>
             <span className="text-white/40">|</span>
             <Link to="/" className="inline-flex items-center gap-1.5 hover:text-[#F5D03B] transition-colors">
-              <Globe className="w-3.5 h-3.5 text-white" />
+              <Globe className="w-3.5 h-3.5 text-white shrink-0" />
               www.ksg.ac.ke
             </Link>
           </div>
         </div>
+
+        {/* Sweeping Gold & Deep Forest Green Ribbon Overlay Perfectly Aligned to the ClipPath Edge */}
+        <svg
+          viewBox="0 0 1000 1000"
+          preserveAspectRatio="none"
+          className="hidden lg:block pointer-events-none select-none absolute inset-0 w-full h-full z-30"
+          aria-hidden="true"
+        >
+          {/* Inner Sweeping Gold Ribbon (curves beside sky & campus, tapers seamlessly into lower green wave) */}
+          <path
+            d="M 862,0 C 912,200 894,415 796,608 L 832,624 C 932,425 950,202 902,0 Z"
+            fill="url(#ksgDividerGold)"
+          />
+          {/* Outer Sweeping Deep Forest Green Ribbon (matches clipPath outer curve & melts into bottom green panel) */}
+          <path
+            d="M 900,0 C 948,202 930,422 830,618 C 770,736 748,865 768,1000 L 806,1000 C 786,880 811,750 876,620 C 976,420 993,200 946,0 Z"
+            fill="url(#ksgDividerGreen)"
+          />
+          <defs>
+            <linearGradient id="ksgDividerGold" x1="890" y1="0" x2="810" y2="625" gradientUnits="userSpaceOnUse">
+              <stop stopColor="#E6BE47" />
+              <stop offset="0.55" stopColor="#C89B2B" />
+              <stop offset="1" stopColor="#A67A17" />
+            </linearGradient>
+            <linearGradient id="ksgDividerGreen" x1="900" y1="0" x2="800" y2="1000" gradientUnits="userSpaceOnUse">
+              <stop offset="0" stopColor="#0B4A22" />
+              <stop offset="0.58" stopColor="#0B4A22" />
+              <stop offset="0.82" stopColor="#073719" />
+              <stop offset="1" stopColor="#052912" />
+            </linearGradient>
+          </defs>
+        </svg>
       </div>
 
       {/* =================================================================== */}
-      {/* SWEEPING GOLD & DEEP FOREST GREEN S-CURVE DIVIDER (DESKTOP)         */}
+      {/* RIGHT LOGIN FORM CANVAS (~42% Desktop — Zero Overlap, Fits 1 Screen)*/}
       {/* =================================================================== */}
-      <svg
-        viewBox="0 0 180 900"
-        preserveAspectRatio="none"
-        className="hidden lg:block pointer-events-none select-none absolute top-0 bottom-0 left-[49%] xl:left-[50.5%] w-32 xl:w-36 h-full z-10"
-        aria-hidden="true"
-      >
-        {/* Outer Gold Ribbon */}
-        <path
-          d="M68 0C106 185 100 415 -10 595L30 620C140 435 152 195 112 0H68Z"
-          fill="url(#dividerGold)"
-        />
-        {/* Inner Deep Forest Green Ribbon */}
-        <path
-          d="M104 0C144 195 130 435 12 620L42 638C158 452 178 202 142 0H104Z"
-          fill="#0B4A22"
-        />
-        <defs>
-          <linearGradient id="dividerGold" x1="80" y1="0" x2="20" y2="620" gradientUnits="userSpaceOnUse">
-            <stop stopColor="#E4BA44" />
-            <stop offset="0.6" stopColor="#C89B2B" />
-            <stop offset="1" stopColor="#A67A17" />
-          </linearGradient>
-        </defs>
-      </svg>
-
-      {/* =================================================================== */}
-      {/* RIGHT LOGIN FORM CANVAS (~45% Desktop)                              */}
-      {/* =================================================================== */}
-      <div className="relative lg:w-[45%] flex-1 flex flex-col items-center justify-center px-4 sm:px-8 py-10 overflow-hidden bg-gradient-to-br from-[#F7FAF8] via-[#EFF4F1] to-[#E7EFEA]">
-        {/* Subtle Architectural Background Watermark */}
-        <div
-          className="pointer-events-none select-none absolute inset-0 opacity-[0.06] bg-cover bg-center grayscale"
-          style={{ backgroundImage: "url('/images/ksg-login-campus.jpg')" }}
-          aria-hidden="true"
-        />
-
-        {/* Bottom-Right Sweeping Gold & Forest Green Corner Wave */}
-        <svg
-          viewBox="0 0 600 130"
-          preserveAspectRatio="none"
-          className="pointer-events-none select-none absolute bottom-0 right-0 w-full h-24 sm:h-28 z-10"
-          aria-hidden="true"
-        >
-          <path d="M0 130C210 118 425 84 600 12V130H0Z" fill="#D5A632" />
-          <path d="M70 130C275 118 465 92 600 32V130H70Z" fill="#0A4320" />
-        </svg>
-
+      <div className="relative z-30 lg:w-[42%] lg:h-full flex-1 flex flex-col items-center justify-center px-4 sm:px-6 lg:pr-8 lg:pl-2 py-6 lg:py-4">
         {/* Elevated White Login Card */}
-        <div className="relative z-30 w-full max-w-[435px] bg-white rounded-2xl shadow-[0_20px_55px_rgba(10,67,32,0.14)] border border-slate-200/90 px-6 sm:px-8 py-7">
+        <div className="relative z-30 w-full max-w-[420px] bg-white rounded-2xl shadow-[0_20px_55px_rgba(10,67,32,0.14)] border border-slate-200/90 px-6 sm:px-7 py-5 xl:py-6">
           {/* Card Top KSG Logo Lockup */}
           <div className="flex flex-col items-center text-center">
             <img
               src="/images/ksg-logo.png"
               alt="Kenya School of Government"
-              className="h-16 sm:h-18 w-auto object-contain"
+              decoding="async"
+              fetchPriority="high"
+              className="h-12 sm:h-14 xl:h-16 w-auto object-contain"
             />
-            <GoldSwoosh className="w-36 h-2 mt-1.5" />
+            <GoldSwoosh className="w-32 h-2 mt-1" />
           </div>
 
           {/* Forest Green Login Banner */}
-          <div className="mt-4 rounded-lg bg-[#0E5528] text-white py-2.5 px-4 flex items-center justify-center gap-2 shadow-xs">
+          <div className="mt-3 rounded-lg bg-[#0E5528] text-white py-2 px-4 flex items-center justify-center gap-2 shadow-xs">
             <Lock className="w-4 h-4 fill-white/20" />
-            <span className="text-[15px] font-bold tracking-wide">Login to Your Account</span>
+            <span className="text-sm sm:text-[15px] font-bold tracking-wide">Login to Your Account</span>
           </div>
 
           {currentUser ? (
-            <div className="mt-3 p-3 rounded-lg bg-[#E7F4EC] border border-[#CBE7D6] flex items-center justify-between gap-2 text-xs text-[#0B4320]">
+            <div className="mt-2.5 p-2.5 rounded-lg bg-[#E7F4EC] border border-[#CBE7D6] flex items-center justify-between gap-2 text-xs text-[#0B4320]">
               <div className="min-w-0">
                 <p className="font-bold truncate">Signed in as {currentUser.full_name}</p>
                 <p className="text-[11px] text-[#0E5528]/80 truncate">{ROLE_META[currentUser.role]?.label || currentUser.role}</p>
@@ -338,7 +355,7 @@ export function LoginPage() {
           ) : null}
 
           {matchedRoleMeta ? (
-            <div className="mt-3 px-3 py-1.5 rounded-lg bg-[#E7F4EC] border border-[#CBE7D6] flex items-center justify-between text-xs text-[#0E5528]">
+            <div className="mt-2.5 px-3 py-1.5 rounded-lg bg-[#E7F4EC] border border-[#CBE7D6] flex items-center justify-between text-xs text-[#0E5528]">
               <span>
                 Portal: <strong>{matchedRoleMeta.label}</strong>
               </span>
@@ -356,13 +373,13 @@ export function LoginPage() {
           ) : null}
 
           {error ? (
-            <div className="mt-3">
+            <div className="mt-2.5">
               <AlertBanner type="error" message={error} onClose={() => setError(null)} />
             </div>
           ) : null}
 
           {/* Main Login Form */}
-          <form onSubmit={handleSignIn} className="mt-5 space-y-3.5">
+          <form onSubmit={handleSignIn} className="mt-3.5 space-y-2.5 xl:space-y-3">
             <div className="relative">
               <User className="w-4 h-4 text-slate-600 fill-slate-600 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
@@ -372,7 +389,7 @@ export function LoginPage() {
                 value={identifier}
                 onChange={(e) => setIdentifier(e.target.value)}
                 placeholder="Email Address or Registration Number"
-                className="w-full pl-10 pr-4 py-2.5 rounded-lg border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0E5528] focus:border-[#0E5528]"
+                className="w-full pl-10 pr-4 py-2 xl:py-2.5 rounded-lg border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0E5528] focus:border-[#0E5528]"
               />
             </div>
 
@@ -385,7 +402,7 @@ export function LoginPage() {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Password"
-                className="w-full pl-10 pr-10 py-2.5 rounded-lg border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0E5528] focus:border-[#0E5528]"
+                className="w-full pl-10 pr-10 py-2 xl:py-2.5 rounded-lg border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0E5528] focus:border-[#0E5528]"
               />
               <button
                 type="button"
@@ -415,7 +432,7 @@ export function LoginPage() {
             <button
               type="submit"
               disabled={submitting}
-              className="w-full py-2.5 rounded-lg bg-[#0E5528] hover:bg-[#093D1D] text-white font-bold text-[15px] flex items-center justify-center gap-2 shadow-sm disabled:opacity-60 transition-colors cursor-pointer"
+              className="w-full py-2 xl:py-2.5 rounded-lg bg-[#0E5528] hover:bg-[#093D1D] text-white font-bold text-sm sm:text-[15px] flex items-center justify-center gap-2 shadow-sm disabled:opacity-60 transition-colors cursor-pointer"
             >
               <LogIn className="w-4 h-4" />
               <span>{submitting ? 'Signing In...' : 'Login'}</span>
@@ -423,7 +440,7 @@ export function LoginPage() {
           </form>
 
           {/* Divider */}
-          <div className="my-4 flex items-center gap-3 text-xs text-slate-500">
+          <div className="my-3 flex items-center gap-3 text-xs text-slate-500">
             <span className="flex-1 h-px bg-slate-200" />
             <span>Or login with</span>
             <span className="flex-1 h-px bg-slate-200" />
@@ -436,19 +453,19 @@ export function LoginPage() {
               setModalTab('demo');
               setPortalModalOpen(true);
             }}
-            className="w-full py-2.5 px-4 rounded-lg border border-slate-300 hover:border-[#0E5528] hover:bg-[#E7F4EC]/50 bg-white text-slate-800 text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            className="w-full py-2 xl:py-2.5 px-4 rounded-lg border border-slate-300 hover:border-[#0E5528] hover:bg-[#E7F4EC]/50 bg-white text-slate-800 text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
           >
             <ShieldCheck className="w-4 h-4 text-[#0E5528]" />
             <span>KSG Staff Portal</span>
           </button>
 
           {/* Mint ICT Support Box */}
-          <div className="mt-4 rounded-xl bg-[#E7F4EC] border border-[#CBE7D6] px-4 py-3 text-center">
+          <div className="mt-3 rounded-xl bg-[#E7F4EC] border border-[#CBE7D6] px-4 py-2.5 text-center">
             <p className="text-xs font-bold text-[#0B4320] flex items-center justify-center gap-1.5">
               <Info className="w-3.5 h-3.5 text-[#0E5528]" />
               Need help? Contact ICT Support
             </p>
-            <div className="mt-1.5 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs font-semibold text-slate-800">
+            <div className="mt-1 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs font-semibold text-slate-800">
               <span className="inline-flex items-center gap-1">
                 <Phone className="w-3.5 h-3.5 text-[#0E5528]" /> 0700 000 000
               </span>
@@ -460,7 +477,7 @@ export function LoginPage() {
         </div>
 
         {/* Clean Subtle Navigation Strip Under Login Card */}
-        <div className="relative z-20 mt-4 flex flex-wrap items-center justify-center gap-4 text-xs font-semibold text-slate-700">
+        <div className="relative z-30 mt-3 flex flex-wrap items-center justify-center gap-3.5 text-xs font-semibold text-slate-700">
           <Link to="/" className="hover:text-[#0E5528] hover:underline">
             ← Home
           </Link>
