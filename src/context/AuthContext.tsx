@@ -1,7 +1,29 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { api } from '../lib/api';
+import { api, clearApiCache, getStoredToken } from '../lib/api';
 import { ROLE_META } from '../lib/constants';
+import { preloadRoute } from '../lib/routePreload';
 import type { AuthUser, NotificationItem, RoleCode } from '../types';
+
+const USER_CACHE_KEY = 'ksg_ocms_user_cache_v1';
+
+function readCachedUser(): AuthUser | null {
+  try {
+    if (!getStoredToken()) return null;
+    const raw = sessionStorage.getItem(USER_CACHE_KEY);
+    return raw ? (JSON.parse(raw) as AuthUser) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedUser(user: AuthUser | null) {
+  try {
+    if (user) sessionStorage.setItem(USER_CACHE_KEY, JSON.stringify(user));
+    else sessionStorage.removeItem(USER_CACHE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 interface AuthContextValue {
   user: AuthUser | null;
@@ -25,8 +47,9 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<AuthUser | null>(null);
-  const [loading, setLoading] = useState(true);
+  // Optimistic instant hydration from sessionStorage eliminates white-screen wait on page refresh
+  const [user, setUser] = useState<AuthUser | null>(() => readCachedUser());
+  const [loading, setLoading] = useState<boolean>(() => Boolean(getStoredToken()) && !readCachedUser());
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
 
   const refreshNotifications = useCallback(async () => {
@@ -43,12 +66,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     (async () => {
       try {
         const me = await api.me();
-        if (active) {
-          setUser(me);
-          if (me) {
-            const list = await api.getNotifications().catch(() => []);
-            if (active) setNotifications(list);
-          }
+        if (!active) return;
+        setUser(me);
+        writeCachedUser(me);
+        if (me) {
+          // Fetch notifications in background — never block portal rendering!
+          api
+            .getNotifications()
+            .then((list) => {
+              if (active) setNotifications(list);
+            })
+            .catch(() => {});
         }
       } finally {
         if (active) setLoading(false);
@@ -62,8 +90,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const login = useCallback(async (identifier: string, password: string) => {
     const resp = await api.login(identifier, password);
     setUser(resp.user);
-    const list = await api.getNotifications().catch(() => []);
-    setNotifications(list);
+    writeCachedUser(resp.user);
+    // Preload the destination dashboard chunk & warm its API data in parallel while navigating!
+    const dest = ROLE_META[resp.user.role]?.homeRoute;
+    if (dest) preloadRoute(dest);
+    api.prefetchForRole(resp.user.role);
+    // Load notifications non-blocking in background so login redirects immediately
+    api
+      .getNotifications()
+      .then((list) => setNotifications(list))
+      .catch(() => {});
     return resp.user;
   }, []);
 
@@ -78,14 +114,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const resp = await api.registerParticipant(payload);
       if (!resp.user) throw new Error('Account created! Please check your email or sign in.');
       setUser(resp.user);
-      const list = await api.getNotifications().catch(() => []);
-      setNotifications(list);
+      writeCachedUser(resp.user);
+      preloadRoute('/participant');
+      api
+        .getNotifications()
+        .then((list) => setNotifications(list))
+        .catch(() => {});
       return resp.user;
     },
     []
   );
 
   const logout = useCallback(async () => {
+    writeCachedUser(null);
+    clearApiCache();
     await api.logout();
     setUser(null);
     setNotifications([]);

@@ -6,40 +6,41 @@ import type { RoleCode } from './types';
 
 // Keep landing page eager for instant First Contentful Paint under 1M+ visitor load
 import { LandingPage } from './pages/LandingPage';
+import { routeLoaders } from './lib/routePreload';
 
-// Lazy-load all secondary & portal pages so visitors download only the code for their route
-const LoginPage = lazy(() => import('./pages/LoginPage').then((m) => ({ default: m.LoginPage })));
-const ForgotPasswordPage = lazy(() => import('./pages/ForgotPasswordPage').then((m) => ({ default: m.ForgotPasswordPage })));
-const PublicVerificationPage = lazy(() => import('./pages/PublicVerificationPage').then((m) => ({ default: m.PublicVerificationPage })));
+// Lazy-load all secondary & portal pages using shared preloadable loaders
+const LoginPage = lazy(() => routeLoaders['/login']().then((m) => ({ default: m.LoginPage })));
+const ForgotPasswordPage = lazy(() => routeLoaders['/forgot-password']().then((m) => ({ default: m.ForgotPasswordPage })));
+const PublicVerificationPage = lazy(() => routeLoaders['/verify']().then((m) => ({ default: m.PublicVerificationPage })));
 
-const LowerKabetePortalPage = lazy(() => import('./pages/LowerKabetePortalPage').then((m) => ({ default: m.LowerKabetePortalPage })));
-const LkCertificateHeadPage = lazy(() => import('./pages/LkCertificateHeadPage').then((m) => ({ default: m.LkCertificateHeadPage })));
-const SeniorDirectorAcademicPage = lazy(() => import('./pages/SeniorDirectorAcademicPage').then((m) => ({ default: m.SeniorDirectorAcademicPage })));
-const DirectorGeneralPage = lazy(() => import('./pages/DirectorGeneralPage').then((m) => ({ default: m.DirectorGeneralPage })));
+const LowerKabetePortalPage = lazy(() => routeLoaders['/lower-kabete']().then((m) => ({ default: m.LowerKabetePortalPage })));
+const LkCertificateHeadPage = lazy(() => routeLoaders['/lower-kabete/certificate-head']().then((m) => ({ default: m.LkCertificateHeadPage })));
+const SeniorDirectorAcademicPage = lazy(() => routeLoaders['/lower-kabete/senior-director-academic']().then((m) => ({ default: m.SeniorDirectorAcademicPage })));
+const DirectorGeneralPage = lazy(() => routeLoaders['/lower-kabete/director-general']().then((m) => ({ default: m.DirectorGeneralPage })));
 
-const AdminDashboardPage = lazy(() => import('./pages/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage })));
-const DirectorDashboardPage = lazy(() => import('./pages/DirectorDashboardPage').then((m) => ({ default: m.DirectorDashboardPage })));
-const ProgramAssistantDashboardPage = lazy(() => import('./pages/ProgramAssistantDashboardPage').then((m) => ({ default: m.ProgramAssistantDashboardPage })));
-const LecturerDashboardPage = lazy(() => import('./pages/LecturerDashboardPage').then((m) => ({ default: m.LecturerDashboardPage })));
-const FinanceDashboardPage = lazy(() => import('./pages/FinanceDashboardPage').then((m) => ({ default: m.FinanceDashboardPage })));
-const IctDashboardPage = lazy(() => import('./pages/IctDashboardPage').then((m) => ({ default: m.IctDashboardPage })));
-const ParticipantDashboardPage = lazy(() => import('./pages/ParticipantDashboardPage').then((m) => ({ default: m.ParticipantDashboardPage })));
+const AdminDashboardPage = lazy(() => routeLoaders['/admin']().then((m) => ({ default: m.AdminDashboardPage })));
+const DirectorDashboardPage = lazy(() => routeLoaders['/director']().then((m) => ({ default: m.DirectorDashboardPage })));
+const ProgramAssistantDashboardPage = lazy(() => routeLoaders['/program-assistant']().then((m) => ({ default: m.ProgramAssistantDashboardPage })));
+const LecturerDashboardPage = lazy(() => routeLoaders['/lecturer']().then((m) => ({ default: m.LecturerDashboardPage })));
+const FinanceDashboardPage = lazy(() => routeLoaders['/finance']().then((m) => ({ default: m.FinanceDashboardPage })));
+const IctDashboardPage = lazy(() => routeLoaders['/ict']().then((m) => ({ default: m.IctDashboardPage })));
+const ParticipantDashboardPage = lazy(() => routeLoaders['/participant']().then((m) => ({ default: m.ParticipantDashboardPage })));
 
-const ParticipantRegistrationPage = lazy(() => import('./pages/ParticipantRegistrationPage').then((m) => ({ default: m.ParticipantRegistrationPage })));
-const ParticipantManagementPage = lazy(() => import('./pages/ParticipantManagementPage').then((m) => ({ default: m.ParticipantManagementPage })));
-const AcademicClearancePage = lazy(() => import('./pages/AcademicClearancePage').then((m) => ({ default: m.AcademicClearancePage })));
-const FinancialClearancePage = lazy(() => import('./pages/FinancialClearancePage').then((m) => ({ default: m.FinancialClearancePage })));
-const CertificateGenerationPage = lazy(() => import('./pages/CertificateGenerationPage').then((m) => ({ default: m.CertificateGenerationPage })));
-const CertificateTemplatesPage = lazy(() => import('./pages/CertificateTemplatesPage').then((m) => ({ default: m.CertificateTemplatesPage })));
-const DirectorApprovalPage = lazy(() => import('./pages/DirectorApprovalPage').then((m) => ({ default: m.DirectorApprovalPage })));
-const CertificateHistoryPage = lazy(() => import('./pages/CertificateHistoryPage').then((m) => ({ default: m.CertificateHistoryPage })));
-const CertificateDownloadPage = lazy(() => import('./pages/CertificateDownloadPage').then((m) => ({ default: m.CertificateDownloadPage })));
-const ReportsAnalyticsPage = lazy(() => import('./pages/ReportsAnalyticsPage').then((m) => ({ default: m.ReportsAnalyticsPage })));
-const UserRoleManagementPage = lazy(() => import('./pages/UserRoleManagementPage').then((m) => ({ default: m.UserRoleManagementPage })));
-const AdminClassManagementPage = lazy(() => import('./pages/AdminClassManagementPage').then((m) => ({ default: m.AdminClassManagementPage })));
-const CampusManagementPage = lazy(() => import('./pages/CampusManagementPage').then((m) => ({ default: m.CampusManagementPage })));
-const SystemSettingsPage = lazy(() => import('./pages/SystemSettingsPage').then((m) => ({ default: m.SystemSettingsPage })));
-const AuditLogsPage = lazy(() => import('./pages/AuditLogsPage').then((m) => ({ default: m.AuditLogsPage })));
+const ParticipantRegistrationPage = lazy(() => routeLoaders['/participants/register']().then((m) => ({ default: m.ParticipantRegistrationPage })));
+const ParticipantManagementPage = lazy(() => routeLoaders['/participants']().then((m) => ({ default: m.ParticipantManagementPage })));
+const AcademicClearancePage = lazy(() => routeLoaders['/academic-clearance']().then((m) => ({ default: m.AcademicClearancePage })));
+const FinancialClearancePage = lazy(() => routeLoaders['/financial-clearance']().then((m) => ({ default: m.FinancialClearancePage })));
+const CertificateGenerationPage = lazy(() => routeLoaders['/certificates/generate']().then((m) => ({ default: m.CertificateGenerationPage })));
+const CertificateTemplatesPage = lazy(() => routeLoaders['/certificates/templates']().then((m) => ({ default: m.CertificateTemplatesPage })));
+const DirectorApprovalPage = lazy(() => routeLoaders['/director/approvals']().then((m) => ({ default: m.DirectorApprovalPage })));
+const CertificateHistoryPage = lazy(() => routeLoaders['/certificates/history']().then((m) => ({ default: m.CertificateHistoryPage })));
+const CertificateDownloadPage = lazy(() => routeLoaders['/certificates/download']().then((m) => ({ default: m.CertificateDownloadPage })));
+const ReportsAnalyticsPage = lazy(() => routeLoaders['/reports']().then((m) => ({ default: m.ReportsAnalyticsPage })));
+const UserRoleManagementPage = lazy(() => routeLoaders['/admin/users']().then((m) => ({ default: m.UserRoleManagementPage })));
+const AdminClassManagementPage = lazy(() => routeLoaders['/admin/classes']().then((m) => ({ default: m.AdminClassManagementPage })));
+const CampusManagementPage = lazy(() => routeLoaders['/admin/campuses']().then((m) => ({ default: m.CampusManagementPage })));
+const SystemSettingsPage = lazy(() => routeLoaders['/admin/settings']().then((m) => ({ default: m.SystemSettingsPage })));
+const AuditLogsPage = lazy(() => routeLoaders['/admin/audit-logs']().then((m) => ({ default: m.AuditLogsPage })));
 
 function RouteFallback() {
   return (

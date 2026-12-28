@@ -14,13 +14,24 @@ export default defineConfig({
     },
   },
   build: {
+    modulePreload: {
+      resolveDependencies: (_filename, deps) => deps.filter((d) => !d.includes('supabase')),
+    },
     rollupOptions: {
       output: {
-        manualChunks: {
-          vendor: ['react', 'react-dom', 'react-router-dom'],
-          charts: ['recharts'],
-          pdf: ['pdf-lib', 'qrcode'],
-          supabase: ['@supabase/supabase-js'],
+        manualChunks(id) {
+          if (id.includes('node_modules/react/') || id.includes('node_modules/react-dom/') || id.includes('node_modules/react-router')) {
+            return 'vendor';
+          }
+          if (id.includes('node_modules/recharts') || id.includes('node_modules/d3-')) {
+            return 'charts';
+          }
+          if (id.includes('node_modules/pdf-lib') || id.includes('node_modules/qrcode')) {
+            return 'pdf';
+          }
+          if (id.includes('node_modules/@supabase')) {
+            return 'supabase';
+          }
         },
       },
     },

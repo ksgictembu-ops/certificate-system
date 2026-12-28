@@ -179,6 +179,8 @@ export function LoginPage() {
           <img
             src="/images/ksg-login-campus.jpg"
             alt="Kenya School of Government Embu Campus"
+            decoding="async"
+            fetchPriority="high"
             className="w-full h-full object-cover object-center"
           />
           {/* Subtle Top Feather Into Header Sky */}

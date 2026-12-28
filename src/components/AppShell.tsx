@@ -30,6 +30,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { ROLE_META, formatDateTime } from '../lib/constants';
 import { api } from '../lib/api';
+import { preloadRoute } from '../lib/routePreload';
 import type { RoleCode } from '../types';
 
 interface NavItem {
@@ -122,6 +123,8 @@ export function AppShell() {
                   to={item.to}
                   end={item.to === '/admin' || item.to === '/director' || item.to === '/ict' || item.to === '/participants' || item.to === '/lower-kabete'}
                   onClick={() => isMobile && setMobileOpen(false)}
+                  onMouseEnter={() => preloadRoute(item.to)}
+                  onFocus={() => preloadRoute(item.to)}
                   title={collapsed && !isMobile ? item.label : undefined}
                   className={({ isActive }) =>
                     `flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${

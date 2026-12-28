@@ -16,6 +16,7 @@ import {
   seedDatabaseIfEmpty,
   ensureLowerKabeteHqSetup,
   ensureClassesAndLecturerAssignmentsSetup,
+  materializeSignedCertificatePdf,
   recomputeEnrolmentWorkflow,
   writeAudit,
   createNotification,
@@ -26,6 +27,7 @@ import {
 import {
   buildCertificatePdf,
   getInstitutionalSigningIdentity,
+  getSigningIdentitySummaryFast,
   getSignatureFilePath,
   getCertificateFilePath,
   saveDirectorSignatureFile,
@@ -50,7 +52,9 @@ const PORT = Number(process.env.API_PORT || 4000);
 const DEFAULT_PUBLIC_APP_URL = process.env.VITE_PUBLIC_APP_URL || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : 'http://localhost:5173');
 const SESSION_SECRET = process.env.KSG_SESSION_SECRET || 'ksg-ocms-embu-pilot-hmac-secret-2026-v1';
 const revokedTokens = new Set();
-const DUMMY_PASSWORD_HASH = hashPassword('KsgConstantTimeTimingGuard#2026!');
+// Precomputed scrypt timing-guard hash (0ms module startup cost; still executes full scryptSync during login)
+const DUMMY_PASSWORD_HASH =
+  '3e91b4c7a8205f6d1c4e9a7b208f3d51:11ccfedd1a581654e9f60e7ddcfee10f321ccf556a6b499bd6dada4bce775e9379ec50f2a503ced1e3fb0098d47ff9ea323e72632739703bfb8519aa3e566900';
 
 function resolvePublicAppUrl(req) {
   if (process.env.VITE_PUBLIC_APP_URL) return process.env.VITE_PUBLIC_APP_URL;
@@ -745,7 +749,7 @@ async function handleRequest(req, res) {
     // HEALTH & PUBLIC ENDPOINTS (EDGE CDN CACHEABLE FOR 1,000,000+ USERS!)
     // ========================================================================
     if (pathname === '/api/health' && method === 'GET') {
-      const identity = getInstitutionalSigningIdentity();
+      const identity = getSigningIdentitySummaryFast();
       return sendJson(
         res,
         200,
@@ -894,7 +898,7 @@ async function handleRequest(req, res) {
         return sendJson(res, 400, { error: 'serial_number and pdf_base64 are required.' });
       }
       const clean = serial_number.trim().toUpperCase();
-      const cert = db
+      let cert = db
         .prepare(
           `SELECT c.*, camp.name as campus_name
              FROM certificates c
@@ -904,6 +908,10 @@ async function handleRequest(req, res) {
         .get(clean);
       if (!cert) {
         return sendJson(res, 200, { is_valid: false, pdf_hash_verified: false, verification_status: 'No officially signed certificate matches that serial number.' });
+      }
+      if (!cert.pdf_sha256_hash) {
+        const refreshed = await materializeSignedCertificatePdf(cert.id, PUBLIC_APP_URL);
+        if (refreshed) cert = { ...cert, ...refreshed };
       }
       const rawB64 = String(pdf_base64).includes(',') ? String(pdf_base64).split(',')[1] : String(pdf_base64);
       const pdfBuf = Buffer.from(rawB64, 'base64');
@@ -2664,13 +2672,21 @@ async function handleRequest(req, res) {
         return sendJson(res, 403, { error: 'Forbidden' });
       }
 
-      // If already signed and persisted on disk, stream immutable original!
-      if (isSigned && cert.pdf_storage_path) {
-        const filePath = getCertificateFilePath(cert.pdf_storage_path);
-        if (fs.existsSync(filePath)) {
+      // If already signed, ensure finalized PDF is materialized and stream immutable original!
+      if (isSigned) {
+        let signedCert = cert;
+        let filePath = signedCert.pdf_storage_path ? getCertificateFilePath(signedCert.pdf_storage_path) : null;
+        if (!filePath || !fs.existsSync(filePath)) {
+          const materialized = await materializeSignedCertificatePdf(cert.id, PUBLIC_APP_URL);
+          if (materialized?.pdf_storage_path) {
+            signedCert = materialized;
+            filePath = getCertificateFilePath(materialized.pdf_storage_path);
+          }
+        }
+        if (filePath && fs.existsSync(filePath)) {
           const pdfBytes = fs.readFileSync(filePath);
           return sendBinary(res, 200, pdfBytes, 'application/pdf', {
-            'Content-Disposition': `inline; filename="${cert.serial_number}.pdf"`,
+            'Content-Disposition': `inline; filename="${signedCert.serial_number}.pdf"`,
           });
         }
       }
@@ -2718,7 +2734,7 @@ async function handleRequest(req, res) {
     const certDownloadMatch = pathname.match(/^\/api\/certificates\/([^/]+)\/download-pdf$/);
     if (certDownloadMatch && method === 'GET') {
       const certId = certDownloadMatch[1];
-      const cert = db.prepare('SELECT * FROM certificates WHERE id = ?').get(certId);
+      let cert = db.prepare('SELECT * FROM certificates WHERE id = ?').get(certId);
       if (!cert) return sendJson(res, 404, { error: 'Certificate not found.' });
 
       const isSigned = ['Approved and Digitally Signed', 'Certificate Available for Download'].includes(cert.status) && Boolean(cert.signed_at);
@@ -2738,7 +2754,14 @@ async function handleRequest(req, res) {
         return sendJson(res, 403, { error: 'Campus isolation violation.' });
       }
 
-      const filePath = cert.pdf_storage_path ? getCertificateFilePath(cert.pdf_storage_path) : null;
+      let filePath = cert.pdf_storage_path ? getCertificateFilePath(cert.pdf_storage_path) : null;
+      if (!filePath || !fs.existsSync(filePath)) {
+        const materialized = await materializeSignedCertificatePdf(cert.id, PUBLIC_APP_URL);
+        if (materialized?.pdf_storage_path) {
+          cert = materialized;
+          filePath = getCertificateFilePath(cert.pdf_storage_path);
+        }
+      }
       if (!filePath || !fs.existsSync(filePath)) {
         return sendJson(res, 404, { error: 'Signed PDF artifact missing from secure storage.' });
       }
@@ -2772,7 +2795,7 @@ async function handleRequest(req, res) {
       const sig = db
         .prepare('SELECT id, director_user_id, campus_id, signatory_name, signatory_designation, file_mime_type, sha256_checksum, x509_subject, x509_fingerprint, is_active, uploaded_at FROM digital_signatures WHERE director_user_id = ? AND is_active = 1 ORDER BY uploaded_at DESC LIMIT 1')
         .get(user.id);
-      const identity = getInstitutionalSigningIdentity();
+      const identity = await getInstitutionalSigningIdentity();
       return sendJson(res, 200, {
         signature: sig || null,
         x509_identity: {
@@ -2796,7 +2819,7 @@ async function handleRequest(req, res) {
       }
 
       const saved = saveDirectorSignatureFile(user.id, b.image_data_url);
-      const identity = getInstitutionalSigningIdentity();
+      const identity = await getInstitutionalSigningIdentity();
       const id = uuid();
 
       db.prepare('UPDATE digital_signatures SET is_active = 0 WHERE director_user_id = ?').run(user.id);
@@ -3071,7 +3094,7 @@ async function handleRequest(req, res) {
       const sig = db
         .prepare('SELECT id, director_user_id, campus_id, signatory_name, signatory_designation, file_mime_type, sha256_checksum, x509_subject, x509_fingerprint, is_active, uploaded_at FROM digital_signatures WHERE director_user_id = ? AND is_active = 1 ORDER BY uploaded_at DESC LIMIT 1')
         .get(user.id);
-      const identity = getInstitutionalSigningIdentity();
+      const identity = await getInstitutionalSigningIdentity();
       return sendJson(res, 200, {
         signature: sig || null,
         x509_identity: {
@@ -3094,7 +3117,7 @@ async function handleRequest(req, res) {
         return sendJson(res, 400, { error: 'Signatory name, official designation, and signature image file are required.' });
       }
       const saved = saveDirectorSignatureFile(user.id, b.image_data_url);
-      const identity = getInstitutionalSigningIdentity();
+      const identity = await getInstitutionalSigningIdentity();
       const id = uuid();
       db.prepare('UPDATE digital_signatures SET is_active = 0 WHERE director_user_id = ?').run(user.id);
       db.prepare(
@@ -4355,7 +4378,7 @@ async function handleRequest(req, res) {
           settings[r.setting_key] = r;
         }
       }
-      return sendJson(res, 200, { settings, signing_identity: getInstitutionalSigningIdentity() });
+      return sendJson(res, 200, { settings, signing_identity: await getInstitutionalSigningIdentity() });
     }
 
     if (pathname === '/api/settings' && method === 'PATCH') {
@@ -4445,9 +4468,20 @@ async function handleRequest(req, res) {
     if (pathname === '/api/security/integrity' && method === 'GET') {
       if (!hasRole(user, 'admin')) return sendJson(res, 403, { error: 'Forbidden' });
       const auditIntegrity = verifyAuditHashChain(db);
-      const signedCerts = db
+      let signedCerts = db
         .prepare("SELECT id, serial_number, pdf_storage_path, pdf_sha256_hash, cryptographic_signature FROM certificates WHERE status IN ('Approved and Digitally Signed','Certificate Available for Download') AND signed_at IS NOT NULL")
         .all();
+
+      // Materialize any seeded signed PDFs that have not yet been generated on ephemeral storage
+      const needsMat = signedCerts.filter(
+        (c) => !c.pdf_sha256_hash || !c.cryptographic_signature || !c.pdf_storage_path || !fs.existsSync(getCertificateFilePath(c.pdf_storage_path))
+      );
+      if (needsMat.length > 0) {
+        await Promise.all(needsMat.map((c) => materializeSignedCertificatePdf(c.id, PUBLIC_APP_URL)));
+        signedCerts = db
+          .prepare("SELECT id, serial_number, pdf_storage_path, pdf_sha256_hash, cryptographic_signature FROM certificates WHERE status IN ('Approved and Digitally Signed','Certificate Available for Download') AND signed_at IS NOT NULL")
+          .all();
+      }
 
       let certsVerified = 0;
       let certsMissingOrTampered = 0;

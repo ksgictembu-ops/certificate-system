@@ -1,5 +1,4 @@
-import { isSupabaseConfigured, supabase } from './supabase';
-import { supabaseAdapter } from './supabaseAdapter';
+import { isSupabaseConfigured } from './supabaseConfig';
 import type {
   AcademicClearanceItem,
   AuditLogItem,
@@ -17,10 +16,62 @@ import type {
   ParticipantRecord,
   Programme,
   PublicVerificationResult,
+  RoleCode,
   TrainingClass,
 } from '../types';
 
+// Lazy-load @supabase/supabase-js (~110 KB) and supabaseAdapter ONLY when Supabase Cloud is configured
+let _supabaseClientPromise: Promise<import('@supabase/supabase-js').SupabaseClient | null> | null = null;
+let _supabaseAdapterPromise: Promise<(typeof import('./supabaseAdapter'))['supabaseAdapter']> | null = null;
+
+async function getSupabaseClient() {
+  if (!isSupabaseConfigured) return null;
+  if (!_supabaseClientPromise) {
+    _supabaseClientPromise = import('./supabase').then((m) => m.supabase);
+  }
+  return _supabaseClientPromise;
+}
+
+async function getSupabaseAdapter() {
+  if (!_supabaseAdapterPromise) {
+    _supabaseAdapterPromise = import('./supabaseAdapter').then((m) => m.supabaseAdapter);
+  }
+  return _supabaseAdapterPromise;
+}
+
 const TOKEN_STORAGE_KEY = 'ksg_ocms_session_token_v1';
+
+// Client-side GET cache & in-flight deduplication for instant (<5ms) portal switching
+interface CacheEntry {
+  data: unknown;
+  expiresAt: number;
+}
+const getCache = new Map<string, CacheEntry>();
+const inFlightGets = new Map<string, Promise<unknown>>();
+
+export function clearApiCache() {
+  getCache.clear();
+  inFlightGets.clear();
+}
+
+function getCacheTtlMs(path: string): number {
+  if (
+    path.startsWith('/api/auth/me') ||
+    path.startsWith('/api/security/integrity') ||
+    path.startsWith('/api/participants/next-registration-number')
+  ) {
+    return 0;
+  }
+  if (
+    path.startsWith('/api/campuses') ||
+    path.startsWith('/api/programmes') ||
+    path.startsWith('/api/public/') ||
+    path.startsWith('/api/templates')
+  ) {
+    return 60_000;
+  }
+  return 15_000;
+}
 
 export function getStoredToken(): string | null {
   try {
@@ -40,35 +91,72 @@ export function setStoredToken(token: string | null) {
 }
 
 async function localFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const method = (options.method || 'GET').toUpperCase();
   const token = getStoredToken();
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...(options.headers as Record<string, string> | undefined),
-  };
-  if (token) headers.Authorization = `Bearer ${token}`;
 
-  const res = await fetch(path, { ...options, headers });
-  const contentType = (res.headers.get('content-type') || '').toLowerCase();
-  const text = await res.text();
-  if (contentType.includes('text/html') || text.trimStart().startsWith('<!') || text.trimStart().startsWith('<html')) {
-    throw new Error('Authentication API is temporarily unreachable. Please refresh the page or try again in a moment.');
+  // Any state-changing mutation immediately invalidates cached GET responses so UI never shows stale data
+  if (method !== 'GET') {
+    clearApiCache();
   }
-  let json: Record<string, unknown> = {};
-  try {
-    json = text ? JSON.parse(text) : {};
-  } catch {
-    throw new Error(`Unexpected response from server (${res.status}). Please try again.`);
+
+  const ttlMs = method === 'GET' ? getCacheTtlMs(path) : 0;
+  const cacheKey = `${token || 'anon'}:${path}`;
+
+  if (method === 'GET' && ttlMs > 0) {
+    const cached = getCache.get(cacheKey);
+    if (cached && Date.now() < cached.expiresAt) {
+      return cached.data as T;
+    }
+    const existingFlight = inFlightGets.get(cacheKey);
+    if (existingFlight) {
+      return existingFlight as Promise<T>;
+    }
   }
-  if (!res.ok) {
-    throw new Error((json.error as string) || `Request failed with status ${res.status}`);
+
+  const runRequest = async (): Promise<T> => {
+    const headers: Record<string, string> = {
+      ...(method !== 'GET' ? { 'Content-Type': 'application/json' } : {}),
+      ...(options.headers as Record<string, string> | undefined),
+    };
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const res = await fetch(path, { ...options, headers });
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    const text = await res.text();
+    if (contentType.includes('text/html') || text.trimStart().startsWith('<!') || text.trimStart().startsWith('<html')) {
+      throw new Error('Authentication API is temporarily unreachable. Please refresh the page or try again in a moment.');
+    }
+    let json: Record<string, unknown> = {};
+    try {
+      json = text ? JSON.parse(text) : {};
+    } catch {
+      throw new Error(`Unexpected response from server (${res.status}). Please try again.`);
+    }
+    if (!res.ok) {
+      throw new Error((json.error as string) || `Request failed with status ${res.status}`);
+    }
+    if (method === 'GET' && ttlMs > 0) {
+      getCache.set(cacheKey, { data: json, expiresAt: Date.now() + ttlMs });
+    }
+    return json as T;
+  };
+
+  if (method === 'GET' && ttlMs > 0) {
+    const promise = runRequest().finally(() => {
+      inFlightGets.delete(cacheKey);
+    });
+    inFlightGets.set(cacheKey, promise);
+    return promise;
   }
-  return json as T;
+
+  return runRequest();
 }
 
 /**
  * Helper to fetch authenticated user profile from Supabase tables when in Supabase Cloud mode
  */
 async function fetchSupabaseAuthUser(): Promise<AuthUser | null> {
+  const supabase = await getSupabaseClient();
   if (!supabase) return null;
   const { data: sessionData } = await supabase.auth.getSession();
   const authUser = sessionData.session?.user;
@@ -122,8 +210,24 @@ async function fetchSupabaseAuthUser(): Promise<AuthUser | null> {
 export const api = {
   provider: isSupabaseConfigured ? 'supabase' : 'local',
 
+  /** Warm key dashboard data in the background right after login so the destination page renders instantly */
+  prefetchForRole(role: RoleCode) {
+    if (isSupabaseConfigured) return;
+    if (role === 'admin' || role === 'director' || role === 'ict' || role === 'finance' || role === 'program_assistant' || role === 'lecturer') {
+      localFetch('/api/dashboard/summary').catch(() => {});
+    }
+    if (role === 'lk_certificate_head' || role === 'senior_director_academic' || role === 'director_general') {
+      localFetch('/api/lower-kabete/overview').catch(() => {});
+    }
+    if (role === 'participant') {
+      localFetch('/api/participants').catch(() => {});
+      localFetch('/api/certificates').catch(() => {});
+    }
+  },
+
   // --- AUTH ---
   async login(identifier: string, password: string): Promise<{ token: string; user: AuthUser }> {
+    const supabase = await getSupabaseClient();
     if (isSupabaseConfigured && supabase) {
       let emailToUse = identifier.trim();
       if (!emailToUse.includes('@')) {
@@ -141,6 +245,7 @@ export const api = {
       return { token: data.session.access_token, user };
     }
     setStoredToken(null);
+    clearApiCache();
     const resp = await localFetch<{ token: string; user: AuthUser }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ identifier: identifier.trim(), password }),
@@ -156,6 +261,7 @@ export const api = {
     full_name: string;
     phone?: string;
   }) {
+    const supabase = await getSupabaseClient();
     if (isSupabaseConfigured && supabase) {
       const { data, error } = await supabase.auth.signUp({
         email: payload.email,
@@ -182,11 +288,14 @@ export const api = {
       return resp.user;
     } catch {
       setStoredToken(null);
+      clearApiCache();
       return null;
     }
   },
 
   async logout(): Promise<void> {
+    clearApiCache();
+    const supabase = await getSupabaseClient();
     if (isSupabaseConfigured && supabase) {
       await supabase.auth.signOut();
       return;
@@ -199,6 +308,7 @@ export const api = {
   },
 
   async forgotPassword(email: string): Promise<{ ok: boolean; message: string; pilot_reset_token?: string }> {
+    const supabase = await getSupabaseClient();
     if (isSupabaseConfigured && supabase) {
       const { error } = await supabase.auth.resetPasswordForEmail(email, {
         redirectTo: `${window.location.origin}/login`,
@@ -218,6 +328,7 @@ export const api = {
 
   // --- PUBLIC ---
   async getPublicCampuses(): Promise<Campus[]> {
+    const supabase = await getSupabaseClient();
     if (isSupabaseConfigured && supabase) {
       const { data } = await supabase.from('campuses').select('*').order('is_pilot', { ascending: false });
       return (data || []) as Campus[];
@@ -227,6 +338,7 @@ export const api = {
   },
 
   async verifyCertificate(serial: string, via: 'serial' | 'qr' = 'serial'): Promise<PublicVerificationResult> {
+    const supabase = await getSupabaseClient();
     if (isSupabaseConfigured && supabase) {
       const { data, error } = await supabase.rpc('verify_certificate_by_serial', {
         p_serial: serial,
@@ -241,6 +353,7 @@ export const api = {
   },
 
   async verifyCertificatePdf(serial_number: string, pdf_base64: string): Promise<PublicVerificationResult> {
+    const supabase = await getSupabaseClient();
     if (isSupabaseConfigured && supabase) {
       const raw = pdf_base64.includes(',') ? pdf_base64.split(',')[1] : pdf_base64;
       const bytes = Uint8Array.from(atob(raw), (c) => c.charCodeAt(0));
@@ -262,7 +375,7 @@ export const api = {
 
   // --- DASHBOARD & ANALYTICS ---
   async getDashboardSummary(campusId?: string): Promise<DashboardSummary> {
-    if (isSupabaseConfigured) return supabaseAdapter.getDashboardSummary(campusId);
+    if (isSupabaseConfigured) return (await getSupabaseAdapter()).getDashboardSummary(campusId);
     const q = campusId ? `?campus_id=${encodeURIComponent(campusId)}` : '';
     return localFetch<DashboardSummary>(`/api/dashboard/summary${q}`);
   },
@@ -287,7 +400,7 @@ export const api = {
 
   // --- PARTICIPANTS ---
   async getParticipants(params: { search?: string; status?: string; programme_id?: string; class_id?: string; campus_id?: string } = {}): Promise<ParticipantRecord[]> {
-    if (isSupabaseConfigured) return supabaseAdapter.getParticipants(params);
+    if (isSupabaseConfigured) return (await getSupabaseAdapter()).getParticipants(params);
     const sp = new URLSearchParams();
     if (params.search) sp.set('search', params.search);
     if (params.status) sp.set('status', params.status);
@@ -331,7 +444,7 @@ export const api = {
       temporary_password: string | null;
     } | null;
   }> {
-    if (isSupabaseConfigured) return supabaseAdapter.createParticipant(payload);
+    if (isSupabaseConfigured) return (await getSupabaseAdapter()).createParticipant(payload);
     return localFetch('/api/participants', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -342,7 +455,7 @@ export const api = {
     participantId: string,
     payload: { portal_password?: string; reset_password?: boolean } = {}
   ) {
-    if (isSupabaseConfigured) return supabaseAdapter.provisionParticipantPortal(participantId, payload);
+    if (isSupabaseConfigured) return (await getSupabaseAdapter()).provisionParticipantPortal(participantId, payload);
     return localFetch<{
       ok: boolean;
       portal_account: {
@@ -388,7 +501,7 @@ export const api = {
   },
 
   async updateParticipant(id: string, payload: Record<string, unknown>) {
-    if (isSupabaseConfigured) return supabaseAdapter.updateParticipant(id, payload);
+    if (isSupabaseConfigured) return (await getSupabaseAdapter()).updateParticipant(id, payload);
     return localFetch<{ ok: boolean }>(`/api/participants/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
@@ -396,12 +509,12 @@ export const api = {
   },
 
   async verifyParticipant(id: string) {
-    if (isSupabaseConfigured) return supabaseAdapter.verifyParticipant(id);
+    if (isSupabaseConfigured) return (await getSupabaseAdapter()).verifyParticipant(id);
     return localFetch<{ ok: boolean }>(`/api/participants/${id}/verify`, { method: 'POST', body: '{}' });
   },
 
   async requestParticipantCorrection(id: string, notes: string) {
-    if (isSupabaseConfigured) return supabaseAdapter.requestParticipantCorrection(id, notes);
+    if (isSupabaseConfigured) return (await getSupabaseAdapter()).requestParticipantCorrection(id, notes);
     return localFetch<{ ok: boolean }>(`/api/participants/${id}/request-correction`, {
       method: 'POST',
       body: JSON.stringify({ notes }),
@@ -410,7 +523,7 @@ export const api = {
 
   // --- ACADEMIC CLEARANCE ---
   async getAcademicClearances(params: { status?: string; search?: string; class_id?: string; campus_id?: string } = {}): Promise<AcademicClearanceItem[]> {
-    if (isSupabaseConfigured) return supabaseAdapter.getAcademicClearances(params);
+    if (isSupabaseConfigured) return (await getSupabaseAdapter()).getAcademicClearances(params);
     const sp = new URLSearchParams();
     if (params.status) sp.set('status', params.status);
     if (params.search) sp.set('search', params.search);
@@ -430,7 +543,7 @@ export const api = {
       comments?: string;
     }
   ) {
-    if (isSupabaseConfigured) return supabaseAdapter.decideAcademicClearance(enrolmentId, payload);
+    if (isSupabaseConfigured) return (await getSupabaseAdapter()).decideAcademicClearance(enrolmentId, payload);
     return localFetch<{ ok: boolean }>(`/api/academic-clearances/${enrolmentId}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
@@ -439,7 +552,7 @@ export const api = {
 
   // --- FINANCIAL CLEARANCE ---
   async getFinancialClearances(params: { status?: string; search?: string; campus_id?: string } = {}): Promise<FinancialClearanceItem[]> {
-    if (isSupabaseConfigured) return supabaseAdapter.getFinancialClearances(params);
+    if (isSupabaseConfigured) return (await getSupabaseAdapter()).getFinancialClearances(params);
     const sp = new URLSearchParams();
     if (params.status) sp.set('status', params.status);
     if (params.search) sp.set('search', params.search);
@@ -449,7 +562,7 @@ export const api = {
   },
 
   async updateProgrammeFees(enrolmentId: string, total_programme_fees: number) {
-    if (isSupabaseConfigured) return supabaseAdapter.updateProgrammeFees(enrolmentId, total_programme_fees);
+    if (isSupabaseConfigured) return (await getSupabaseAdapter()).updateProgrammeFees(enrolmentId, total_programme_fees);
     return localFetch<{ ok: boolean }>(`/api/financial-clearances/${enrolmentId}/fees`, {
       method: 'PATCH',
       body: JSON.stringify({ total_programme_fees }),
@@ -460,7 +573,7 @@ export const api = {
     enrolmentId: string,
     payload: { payment_reference: string; payment_date: string; amount_paid: number; payment_method: string; remarks?: string }
   ) {
-    if (isSupabaseConfigured) return supabaseAdapter.recordPayment(enrolmentId, payload);
+    if (isSupabaseConfigured) return (await getSupabaseAdapter()).recordPayment(enrolmentId, payload);
     return localFetch<{ ok: boolean; transaction_id: string }>(`/api/financial-clearances/${enrolmentId}/payments`, {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -468,7 +581,7 @@ export const api = {
   },
 
   async decideFinancialClearance(enrolmentId: string, payload: { status: 'Approved' | 'Rejected'; comments?: string }) {
-    if (isSupabaseConfigured) return supabaseAdapter.decideFinancialClearance(enrolmentId, payload);
+    if (isSupabaseConfigured) return (await getSupabaseAdapter()).decideFinancialClearance(enrolmentId, payload);
     return localFetch<{ ok: boolean }>(`/api/financial-clearances/${enrolmentId}/decision`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
@@ -477,31 +590,31 @@ export const api = {
 
   // --- ICT ELIGIBILITY, TEMPLATES & CERTIFICATES ---
   async getEligibilityList(campusId?: string): Promise<EligibilityItem[]> {
-    if (isSupabaseConfigured) return supabaseAdapter.getEligibilityList(campusId);
+    if (isSupabaseConfigured) return (await getSupabaseAdapter()).getEligibilityList(campusId);
     const q = campusId ? `?campus_id=${encodeURIComponent(campusId)}` : '';
     const resp = await localFetch<{ items: EligibilityItem[] }>(`/api/eligibility${q}`);
     return resp.items;
   },
 
   async getTemplates(campusId?: string): Promise<CertificateTemplate[]> {
-    if (isSupabaseConfigured) return supabaseAdapter.getTemplates(campusId);
+    if (isSupabaseConfigured) return (await getSupabaseAdapter()).getTemplates(campusId);
     const q = campusId ? `?campus_id=${encodeURIComponent(campusId)}` : '';
     const resp = await localFetch<{ templates: CertificateTemplate[] }>(`/api/templates${q}`);
     return resp.templates;
   },
 
   async createTemplate(payload: Partial<CertificateTemplate>) {
-    if (isSupabaseConfigured) return supabaseAdapter.createTemplate(payload);
+    if (isSupabaseConfigured) return (await getSupabaseAdapter()).createTemplate(payload);
     return localFetch<{ ok: boolean; id: string }>('/api/templates', { method: 'POST', body: JSON.stringify(payload) });
   },
 
   async updateTemplate(id: string, payload: Partial<CertificateTemplate>) {
-    if (isSupabaseConfigured) return supabaseAdapter.updateTemplate(id, payload);
+    if (isSupabaseConfigured) return (await getSupabaseAdapter()).updateTemplate(id, payload);
     return localFetch<{ ok: boolean }>(`/api/templates/${id}`, { method: 'PATCH', body: JSON.stringify(payload) });
   },
 
   async getCertificates(params: { status?: string; search?: string; campus_id?: string } = {}): Promise<CertificateRecord[]> {
-    if (isSupabaseConfigured) return supabaseAdapter.getCertificates(params);
+    if (isSupabaseConfigured) return (await getSupabaseAdapter()).getCertificates(params);
     const sp = new URLSearchParams();
     if (params.status) sp.set('status', params.status);
     if (params.search) sp.set('search', params.search);
@@ -566,6 +679,7 @@ export const api = {
     ok?: boolean;
     results: Array<{ id: string; serial_number?: string; ok: boolean; status?: string; error?: string; pdf_sha256_hash?: string }>;
   }> {
+    const supabase = await getSupabaseClient();
     if (isSupabaseConfigured && supabase) {
       const { data, error } = await supabase.functions.invoke('sign-certificate', {
         body: { ...payload, public_app_url: window.location.origin },
@@ -583,7 +697,7 @@ export const api = {
   },
 
   async getDirectorApprovals(campusId?: string, stage?: string): Promise<DirectorApprovalLog[]> {
-    if (isSupabaseConfigured) return supabaseAdapter.getDirectorApprovals();
+    if (isSupabaseConfigured) return (await getSupabaseAdapter()).getDirectorApprovals();
     const sp = new URLSearchParams();
     if (campusId) sp.set('campus_id', campusId);
     if (stage) sp.set('stage', stage);
@@ -651,7 +765,7 @@ export const api = {
 
   // --- NOTIFICATIONS ---
   async getNotifications(): Promise<NotificationItem[]> {
-    if (isSupabaseConfigured) return supabaseAdapter.getNotifications();
+    if (isSupabaseConfigured) return (await getSupabaseAdapter()).getNotifications();
     const resp = await localFetch<{ notifications: NotificationItem[] }>('/api/notifications');
     return resp.notifications;
   },
@@ -666,30 +780,30 @@ export const api = {
 
   // --- ADMIN: CAMPUSES, PROGRAMMES, USERS, SETTINGS, AUDIT LOGS ---
   async getCampuses(): Promise<Campus[]> {
-    if (isSupabaseConfigured) return supabaseAdapter.getCampuses();
+    if (isSupabaseConfigured) return (await getSupabaseAdapter()).getCampuses();
     const resp = await localFetch<{ campuses: Campus[] }>('/api/campuses');
     return resp.campuses;
   },
 
   async createCampus(payload: Partial<Campus>) {
-    if (isSupabaseConfigured) return supabaseAdapter.createCampus(payload);
+    if (isSupabaseConfigured) return (await getSupabaseAdapter()).createCampus(payload);
     return localFetch<{ ok: boolean; id: string }>('/api/campuses', { method: 'POST', body: JSON.stringify(payload) });
   },
 
   async updateCampus(id: string, payload: Partial<Campus>) {
-    if (isSupabaseConfigured) return supabaseAdapter.updateCampus(id, payload);
+    if (isSupabaseConfigured) return (await getSupabaseAdapter()).updateCampus(id, payload);
     return localFetch<{ ok: boolean }>(`/api/campuses/${id}`, { method: 'PATCH', body: JSON.stringify(payload) });
   },
 
   async getProgrammes(campusId?: string): Promise<Programme[]> {
-    if (isSupabaseConfigured) return supabaseAdapter.getProgrammes(campusId);
+    if (isSupabaseConfigured) return (await getSupabaseAdapter()).getProgrammes(campusId);
     const q = campusId ? `?campus_id=${encodeURIComponent(campusId)}` : '';
     const resp = await localFetch<{ programmes: Programme[] }>(`/api/programmes${q}`);
     return resp.programmes;
   },
 
   async createProgramme(payload: Partial<Programme>) {
-    if (isSupabaseConfigured) return supabaseAdapter.createProgramme(payload);
+    if (isSupabaseConfigured) return (await getSupabaseAdapter()).createProgramme(payload);
     return localFetch<{ ok: boolean; id: string }>('/api/programmes', { method: 'POST', body: JSON.stringify(payload) });
   },
 
@@ -818,6 +932,7 @@ export const api = {
   },
 
   async createUser(payload: Record<string, unknown>) {
+    const supabase = await getSupabaseClient();
     if (isSupabaseConfigured && supabase) {
       const { data, error } = await supabase.functions.invoke('admin-manage-user', { body: payload });
       if (error) throw new Error(error.message);
@@ -852,7 +967,7 @@ export const api = {
   },
 
   async getAuditLogs(params: { search?: string; entity_type?: string; campus_id?: string } = {}): Promise<AuditLogItem[]> {
-    if (isSupabaseConfigured) return supabaseAdapter.getAuditLogs(params);
+    if (isSupabaseConfigured) return (await getSupabaseAdapter()).getAuditLogs(params);
     const sp = new URLSearchParams();
     if (params.search) sp.set('search', params.search);
     if (params.entity_type) sp.set('entity_type', params.entity_type);

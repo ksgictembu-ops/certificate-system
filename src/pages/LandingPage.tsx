@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { ROLE_META } from '../lib/constants';
+import { preloadRoute } from '../lib/routePreload';
 import { Modal } from '../components/ui';
 
 const CERTIFICATE_STEPS = [
@@ -165,6 +166,8 @@ export function LandingPage() {
               <img
                 src="/images/ksg-logo.png"
                 alt="Kenya School of Government"
+                decoding="async"
+                fetchPriority="high"
                 className="h-12 sm:h-13 w-auto object-contain"
               />
             </Link>
@@ -217,8 +220,14 @@ export function LandingPage() {
 
             <Link
               to="/verify"
-              onMouseEnter={() => setHoveredNav('verify')}
-              onFocus={() => setHoveredNav('verify')}
+              onMouseEnter={() => {
+                setHoveredNav('verify');
+                preloadRoute('/verify');
+              }}
+              onFocus={() => {
+                setHoveredNav('verify');
+                preloadRoute('/verify');
+              }}
               onBlur={() => setHoveredNav(null)}
               className="flex flex-col items-center cursor-pointer"
             >
@@ -228,8 +237,14 @@ export function LandingPage() {
 
             <Link
               to="/lower-kabete"
-              onMouseEnter={() => setHoveredNav('lower-kabete')}
-              onFocus={() => setHoveredNav('lower-kabete')}
+              onMouseEnter={() => {
+                setHoveredNav('lower-kabete');
+                preloadRoute('/lower-kabete');
+              }}
+              onFocus={() => {
+                setHoveredNav('lower-kabete');
+                preloadRoute('/lower-kabete');
+              }}
               onBlur={() => setHoveredNav(null)}
               className="flex flex-col items-center cursor-pointer"
             >
@@ -267,6 +282,8 @@ export function LandingPage() {
             {user ? (
               <Link
                 to={homeRoute}
+                onMouseEnter={() => preloadRoute(homeRoute)}
+                onFocus={() => preloadRoute(homeRoute)}
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0E5528] text-white text-sm font-semibold hover:bg-[#0A4320] transition-colors shadow-xs"
               >
                 <User className="w-4 h-4" />
@@ -275,6 +292,8 @@ export function LandingPage() {
             ) : (
               <Link
                 to="/login"
+                onMouseEnter={() => preloadRoute('/login')}
+                onFocus={() => preloadRoute('/login')}
                 className="inline-flex items-center gap-2 px-5 py-2 rounded-lg border-[1.5px] border-[#0E5528] text-[#0E5528] hover:bg-[#0E5528] hover:text-white text-sm font-bold transition-colors"
               >
                 <User className="w-4 h-4 fill-current" />
@@ -361,6 +380,8 @@ export function LandingPage() {
           <img
             src="/images/ksg-hero-campus.jpg"
             alt="Kenya School of Government Embu Campus and Official Digital Certificate"
+            decoding="async"
+            fetchPriority="high"
             className="w-full h-full object-cover object-left"
           />
           {/* Seamless Left Forest-Green Feather Gradient */}

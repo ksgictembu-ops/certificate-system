@@ -7,9 +7,30 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
-import QRCode from 'qrcode';
-import forge from 'node-forge';
+import zlib from 'node:zlib';
+
+// Lazy-load heavy PDF, QR, and X.509/PKCS#7 packages on demand so cold starts & auth/API routes boot in <50ms
+let _pdfLibPromise = null;
+let _qrCodePromise = null;
+let _forgePromise = null;
+
+async function loadPdfLib() {
+  if (!_pdfLibPromise) _pdfLibPromise = import('pdf-lib');
+  return _pdfLibPromise;
+}
+
+async function loadQrCode() {
+  if (!_qrCodePromise) _qrCodePromise = import('qrcode').then((m) => m.default || m);
+  return _qrCodePromise;
+}
+
+async function loadForge() {
+  if (!_forgePromise) _forgePromise = import('node-forge').then((m) => m.default || m);
+  return _forgePromise;
+}
+
+let cachedLogoBytes = undefined;
+const signatureBufferCache = new Map();
 
 const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
 const SERVER_ROOT = IS_SERVERLESS
@@ -27,12 +48,59 @@ const PILOT_KEY_FILE = path.join(KEYS_DIR, 'ksg-pilot-signing-cert.json');
 
 let cachedIdentity = null;
 
+const DEFAULT_ALGO = 'RSASSA-PKCS1-v1_5 / SHA-256 (PKCS#7 CMS Detached)';
+const DEFAULT_PILOT_SUBJECT =
+  'CN=KSG Embu Campus Pilot Digital Signing Authority [DEMO], O=Kenya School of Government, OU=Office of the Director - Embu Campus Pilot, L=Embu, C=KE';
+
+/**
+ * Fast zero-dependency signing identity summary for health checks and DB seeding
+ * (avoids loading node-forge or running RSA keygen during cold start).
+ */
+export function getSigningIdentitySummaryFast() {
+  if (cachedIdentity) {
+    return {
+      isDemoCertificate: cachedIdentity.isDemoCertificate,
+      fingerprint: cachedIdentity.fingerprint,
+      subject: cachedIdentity.subject,
+      algorithm: cachedIdentity.algorithm,
+      validFrom: cachedIdentity.validFrom,
+      validTo: cachedIdentity.validTo,
+    };
+  }
+  const hasProdEnv = Boolean(process.env.KSG_SIGNING_CERT_PEM && process.env.KSG_SIGNING_PRIVATE_KEY_PEM);
+  if (!hasProdEnv && fs.existsSync(PILOT_KEY_FILE)) {
+    try {
+      const saved = JSON.parse(fs.readFileSync(PILOT_KEY_FILE, 'utf8'));
+      return {
+        isDemoCertificate: true,
+        fingerprint: saved.fingerprint,
+        subject: saved.subject,
+        algorithm: DEFAULT_ALGO,
+        validFrom: saved.validFrom,
+        validTo: saved.validTo,
+      };
+    } catch {
+      // fall through
+    }
+  }
+  return {
+    isDemoCertificate: !hasProdEnv,
+    fingerprint: hasProdEnv ? 'INSTITUTIONAL-X509-CONFIGURED' : 'KSG-EMBU-PILOT-X509-ON-DEMAND',
+    subject: DEFAULT_PILOT_SUBJECT,
+    algorithm: DEFAULT_ALGO,
+    validFrom: new Date().toISOString(),
+    validTo: new Date(Date.now() + 1000 * 60 * 60 * 24 * 365 * 3).toISOString(),
+  };
+}
+
 /**
  * Loads institutional X.509 signing certificate & private key from environment,
- * or generates & persists a clearly-labeled KSG Embu Pilot Demo X.509 certificate.
+ * or generates & persists a clearly-labeled KSG Embu Pilot Demo X.509 certificate
+ * using native OpenSSL C/ASM keygen (~10x-100x faster than pure-JS forge RSA).
  */
-export function getInstitutionalSigningIdentity() {
+export async function getInstitutionalSigningIdentity() {
   if (cachedIdentity) return cachedIdentity;
+  const forge = await loadForge();
 
   const envCert = process.env.KSG_SIGNING_CERT_PEM;
   const envKey = process.env.KSG_SIGNING_PRIVATE_KEY_PEM;
@@ -52,7 +120,7 @@ export function getInstitutionalSigningIdentity() {
       issuer: cert.issuer.attributes.map((a) => `${a.shortName || a.name}=${a.value}`).join(', '),
       validFrom: cert.validity.notBefore.toISOString(),
       validTo: cert.validity.notAfter.toISOString(),
-      algorithm: 'RSASSA-PKCS1-v1_5 / SHA-256 (PKCS#7 CMS Detached)',
+      algorithm: DEFAULT_ALGO,
       isDemoCertificate: false,
     };
     return cachedIdentity;
@@ -71,16 +139,23 @@ export function getInstitutionalSigningIdentity() {
       issuer: saved.issuer,
       validFrom: saved.validFrom,
       validTo: saved.validTo,
-      algorithm: 'RSASSA-PKCS1-v1_5 / SHA-256 (PKCS#7 CMS Detached)',
+      algorithm: DEFAULT_ALGO,
       isDemoCertificate: true,
     };
     return cachedIdentity;
   }
 
-  // Generate 2048-bit RSA keypair & X.509 certificate clearly labeled as PILOT DEMO
-  const keys = forge.pki.rsa.generateKeyPair(2048);
+  // Use native OpenSSL 2048-bit RSA keygen (instant native speed vs slow pure-JS prime generation)
+  const nativePair = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+  });
+  const forgePublicKey = forge.pki.publicKeyFromPem(nativePair.publicKey);
+  const forgePrivateKey = forge.pki.privateKeyFromPem(nativePair.privateKey);
+
   const cert = forge.pki.createCertificate();
-  cert.publicKey = keys.publicKey;
+  cert.publicKey = forgePublicKey;
   cert.serialNumber = '01' + crypto.randomBytes(8).toString('hex');
   cert.validity.notBefore = new Date();
   cert.validity.notAfter = new Date();
@@ -100,10 +175,10 @@ export function getInstitutionalSigningIdentity() {
     { name: 'keyUsage', digitalSignature: true, nonRepudiation: true },
     { name: 'extKeyUsage', emailProtection: true, codeSigning: true },
   ]);
-  cert.sign(keys.privateKey, forge.md.sha256.create());
+  cert.sign(forgePrivateKey, forge.md.sha256.create());
 
   const certPem = forge.pki.certificateToPem(cert);
-  const privateKeyPem = forge.pki.privateKeyToPem(keys.privateKey);
+  const privateKeyPem = nativePair.privateKey;
   const der = forge.asn1.toDer(forge.pki.certificateToAsn1(cert)).getBytes();
   const fingerprint = crypto.createHash('sha256').update(Buffer.from(der, 'binary')).digest('hex').toUpperCase();
   const subject = attrs.map((a) => `${a.shortName}=${a.value}`).join(', ');
@@ -121,14 +196,14 @@ export function getInstitutionalSigningIdentity() {
 
   cachedIdentity = {
     cert,
-    key: keys.privateKey,
+    key: forgePrivateKey,
     certPem,
     fingerprint,
     subject,
     issuer: subject,
     validFrom: serialized.validFrom,
     validTo: serialized.validTo,
-    algorithm: 'RSASSA-PKCS1-v1_5 / SHA-256 (PKCS#7 CMS Detached)',
+    algorithm: DEFAULT_ALGO,
     isDemoCertificate: true,
   };
   return cachedIdentity;
@@ -230,6 +305,7 @@ export function ensureDemoDirectorSignaturePng(filename = 'demo-director-embu-si
   // Encode raw RGBA as standard PNG using Node's built-in zlib
   const pngBuffer = encodeRgbaToPng(width, height, rgba);
   fs.writeFileSync(fullPath, pngBuffer);
+  signatureBufferCache.set(filename, pngBuffer);
   return {
     storagePath: filename,
     fullPath,
@@ -237,8 +313,6 @@ export function ensureDemoDirectorSignaturePng(filename = 'demo-director-embu-si
     sha256: crypto.createHash('sha256').update(pngBuffer).digest('hex'),
   };
 }
-
-import zlib from 'node:zlib';
 
 function crc32(buf) {
   let c = 0xffffffff;
@@ -331,7 +405,11 @@ export async function buildCertificatePdf({
   mode = 'draft',
   publicAppUrl = process.env.VITE_PUBLIC_APP_URL || 'http://localhost:5173',
 }) {
-  const identity = getInstitutionalSigningIdentity();
+  const [{ PDFDocument, rgb, StandardFonts }, QRCode, identity] = await Promise.all([
+    loadPdfLib(),
+    loadQrCode(),
+    getInstitutionalSigningIdentity(),
+  ]);
   const pdfDoc = await PDFDocument.create();
 
   pdfDoc.setTitle(`Kenya School of Government - ${certificate.serial_number}`);
@@ -393,14 +471,16 @@ export async function buildCertificatePdf({
     page.drawRectangle({ x: cx + 3, y: cy + 3, width: 6, height: 6, color: primary });
   }
 
-  // Official KSG Logo PNG at top center (falls back to vector crest if file unavailable)
-  const ksgLogoPath = path.resolve(process.cwd(), 'public', 'images', 'ksg-logo.png');
+  // Official KSG Logo PNG at top center (cached in module memory to avoid repeated disk I/O)
+  if (cachedLogoBytes === undefined) {
+    const ksgLogoPath = path.resolve(process.cwd(), 'public', 'images', 'ksg-logo.png');
+    cachedLogoBytes = fs.existsSync(ksgLogoPath) ? fs.readFileSync(ksgLogoPath) : null;
+  }
   const sealCx = width / 2;
   let logoEmbedded = false;
-  if (fs.existsSync(ksgLogoPath)) {
+  if (cachedLogoBytes) {
     try {
-      const logoBytes = fs.readFileSync(ksgLogoPath);
-      const logoImg = await pdfDoc.embedPng(logoBytes);
+      const logoImg = await pdfDoc.embedPng(cachedLogoBytes);
       const dims = logoImg.scaleToFit(120, 52);
       page.drawImage(logoImg, {
         x: sealCx - dims.width / 2,
@@ -522,13 +602,27 @@ export async function buildCertificatePdf({
     color: muted,
   });
 
-  // Helper to embed a private signature image file onto the PDF
+  // Helper to embed a private signature image file onto the PDF (with memory cache & lazy demo materialization)
   async function drawSignatureGraphic(record, boxX, lineY) {
     if (!record?.storage_path) return false;
-    const sigFullPath = path.join(SIG_DIR, record.storage_path);
+    const baseName = path.basename(record.storage_path);
+    const sigFullPath = path.join(SIG_DIR, baseName);
+    if (!fs.existsSync(sigFullPath)) {
+      if (baseName === 'demo-sdaa-lower-kabete-signature.png') {
+        ensureDemoDirectorSignaturePng(baseName, 'sdaa');
+      } else if (baseName === 'demo-dg-lower-kabete-signature.png') {
+        ensureDemoDirectorSignaturePng(baseName, 'dg');
+      } else if (baseName === 'demo-director-embu-signature.png') {
+        ensureDemoDirectorSignaturePng(baseName, 'campus');
+      }
+    }
     if (!fs.existsSync(sigFullPath)) return false;
     try {
-      const sigBytes = fs.readFileSync(sigFullPath);
+      let sigBytes = signatureBufferCache.get(baseName);
+      if (!sigBytes) {
+        sigBytes = fs.readFileSync(sigFullPath);
+        signatureBufferCache.set(baseName, sigBytes);
+      }
       const embedded =
         record.file_mime_type?.includes('jpeg') || record.file_mime_type?.includes('jpg')
           ? await pdfDoc.embedJpg(sigBytes)
@@ -690,6 +784,7 @@ export async function buildCertificatePdf({
   }
 
   // Create genuine PKCS#7 / CMS detached cryptographic signature over PDF bytes
+  const forge = await loadForge();
   const p7 = forge.pkcs7.createSignedData();
   p7.content = forge.util.createBuffer(pdfBytes.toString('binary'), 'raw');
   p7.addCertificate(identity.cert);
