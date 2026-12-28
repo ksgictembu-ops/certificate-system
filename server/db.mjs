@@ -14,6 +14,7 @@ import {
   ensureDemoDirectorSignaturePng,
   getInstitutionalSigningIdentity,
 } from './crypto-pdf.mjs';
+import { initSecurityTables, computeAuditHash } from './security.mjs';
 
 const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
 const DATA_DIR = IS_SERVERLESS
@@ -25,6 +26,10 @@ const DB_PATH = path.join(DATA_DIR, 'ksg_certificates.db');
 export const db = new DatabaseSync(DB_PATH);
 db.exec('PRAGMA foreign_keys = ON;');
 db.exec('PRAGMA journal_mode = WAL;');
+db.exec('PRAGMA synchronous = NORMAL;');
+db.exec('PRAGMA cache_size = -64000;');
+db.exec('PRAGMA temp_store = MEMORY;');
+db.exec('PRAGMA busy_timeout = 5000;');
 
 export function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
   const hash = crypto.scryptSync(password, salt, 64).toString('hex');
@@ -432,6 +437,7 @@ export function initSchema() {
       UNIQUE(class_id, pa_user_id)
     );
   `);
+  initSecurityTables(db);
 }
 
 export function recomputeEnrolmentWorkflow(enrolmentId) {
@@ -469,11 +475,29 @@ export function recomputeEnrolmentWorkflow(enrolmentId) {
 }
 
 export function writeAudit({ actorUserId, actorName, actorRole, campusId, action, entityType, entityId, oldValues, newValues, ip = '127.0.0.1' }) {
+  const id = uuid();
+  const createdAt = new Date().toISOString().replace('T', ' ').slice(0, 19);
+  const newValuesJson = newValues ? JSON.stringify(newValues) : null;
+  const oldValuesJson = oldValues ? JSON.stringify(oldValues) : null;
+  const lastRow = db
+    .prepare('SELECT entry_hash FROM audit_logs WHERE entry_hash IS NOT NULL ORDER BY rowid DESC LIMIT 1')
+    .get();
+  const prevHash = lastRow?.entry_hash || 'GENESIS_KSG_OCMS_2026';
+  const entryHash = computeAuditHash(prevHash, {
+    id,
+    actorUserId: actorUserId || null,
+    action,
+    entityType,
+    entityId: entityId ? String(entityId) : null,
+    newValuesJson,
+    createdAt,
+  });
+
   db.prepare(
-    `INSERT INTO audit_logs (id, actor_user_id, actor_name, actor_role, campus_id, action, entity_type, entity_id, old_values, new_values, ip_address)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO audit_logs (id, actor_user_id, actor_name, actor_role, campus_id, action, entity_type, entity_id, old_values, new_values, ip_address, prev_hash, entry_hash, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
-    uuid(),
+    id,
     actorUserId || null,
     actorName || 'System',
     actorRole || 'system',
@@ -481,9 +505,12 @@ export function writeAudit({ actorUserId, actorName, actorRole, campusId, action
     action,
     entityType,
     entityId ? String(entityId) : null,
-    oldValues ? JSON.stringify(oldValues) : null,
-    newValues ? JSON.stringify(newValues) : null,
-    ip
+    oldValuesJson,
+    newValuesJson,
+    ip,
+    prevHash,
+    entryHash,
+    createdAt
   );
 }
 

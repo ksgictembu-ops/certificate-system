@@ -8,6 +8,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { URL, fileURLToPath } from 'node:url';
 import {
   db,
@@ -30,11 +31,26 @@ import {
   saveDirectorSignatureFile,
   verifyPdfSha256,
 } from './crypto-pdf.mjs';
+import {
+  buildSecurityHeaders,
+  checkRateLimit,
+  getSecurityDefenseState,
+  inspectPayloadForAttack,
+  isAllowedOrigin,
+  isBlockedByLockdown,
+  isIpQuarantined,
+  quarantineIp,
+  recordPrivilegeViolation,
+  recordSecurityIncident,
+  updateSecurityDefenseState,
+  verifyAuditHashChain,
+} from './security.mjs';
 
 const PORT = Number(process.env.API_PORT || 4000);
 const DEFAULT_PUBLIC_APP_URL = process.env.VITE_PUBLIC_APP_URL || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : 'http://localhost:5173');
 const SESSION_SECRET = process.env.KSG_SESSION_SECRET || 'ksg-ocms-embu-pilot-hmac-secret-2026-v1';
 const revokedTokens = new Set();
+const DUMMY_PASSWORD_HASH = hashPassword('KsgConstantTimeTimingGuard#2026!');
 
 function resolvePublicAppUrl(req) {
   if (process.env.VITE_PUBLIC_APP_URL) return process.env.VITE_PUBLIC_APP_URL;
@@ -47,9 +63,12 @@ function resolvePublicAppUrl(req) {
 }
 
 function issueSessionToken(user) {
+  const defense = getSecurityDefenseState(db);
   const payload = {
     uid: user.id,
     email: String(user.email || '').toLowerCase(),
+    ver: Number(user.token_version || 1),
+    epoch: Number(defense.session_epoch || 1),
     exp: Date.now() + 1000 * 60 * 60 * 12,
     jti: crypto.randomBytes(8).toString('hex'),
   };
@@ -70,71 +89,124 @@ function verifySignedSessionToken(token) {
   try {
     const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
     if (!payload.exp || Date.now() > payload.exp) return null;
+    const defense = getSecurityDefenseState(db);
+    if (Number(payload.epoch || 1) !== Number(defense.session_epoch || 1)) return null;
     return payload;
   } catch {
     return null;
   }
 }
 
-function sendJson(res, status, data) {
-  const payload = JSON.stringify(data);
-  res.writeHead(status, {
+function sendJson(res, status, data, extraHeaders = {}) {
+  const req = res.__ksgReq || { headers: {} };
+  const rateHeaders = res.__ksgRateHeaders || {};
+  const rawPayload = Buffer.from(JSON.stringify(data), 'utf8');
+  const acceptEnc = String(req.headers?.['accept-encoding'] || '');
+  const canGzip = rawPayload.length > 1024 && acceptEnc.includes('gzip');
+  const bodyBuf = canGzip ? zlib.gzipSync(rawPayload) : rawPayload;
+
+  const baseHeaders = buildSecurityHeaders(req, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Cache-Control': 'private, no-store, max-age=0',
+    ...rateHeaders,
+    ...extraHeaders,
   });
-  res.end(payload);
+  if (canGzip) {
+    baseHeaders['Content-Encoding'] = 'gzip';
+  }
+  baseHeaders['Content-Length'] = String(bodyBuf.length);
+
+  res.writeHead(status, baseHeaders);
+  res.end(bodyBuf);
 }
 
 function sendBinary(res, status, buffer, contentType, headers = {}) {
-  res.writeHead(status, {
+  const req = res.__ksgReq || { headers: {} };
+  const rateHeaders = res.__ksgRateHeaders || {};
+  const baseHeaders = buildSecurityHeaders(req, {
     'Content-Type': contentType,
-    'Content-Length': buffer.length,
-    'Access-Control-Allow-Origin': '*',
+    'Content-Length': String(buffer.length),
     'Cache-Control': 'private, no-store',
+    ...rateHeaders,
     ...headers,
   });
+  res.writeHead(status, baseHeaders);
   res.end(buffer);
 }
 
 async function readBody(req, maxBytes = 12 * 1024 * 1024) {
+  let parsed = {};
   // Vercel Node runtime may pre-parse JSON request bodies onto req.body
   if (req.body !== undefined && req.body !== null) {
     if (typeof req.body === 'object' && !Buffer.isBuffer(req.body)) {
-      return req.body;
+      parsed = req.body;
+    } else {
+      const raw = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : String(req.body);
+      if (raw.trim()) {
+        try {
+          parsed = JSON.parse(raw);
+        } catch {
+          throw new Error('Invalid JSON payload');
+        }
+      }
     }
-    const raw = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : String(req.body);
-    if (!raw.trim()) return {};
-    try {
-      return JSON.parse(raw);
-    } catch {
-      throw new Error('Invalid JSON payload');
+  } else {
+    parsed = await new Promise((resolve, reject) => {
+      const chunks = [];
+      let total = 0;
+      req.on('data', (chunk) => {
+        total += chunk.length;
+        if (total > maxBytes) {
+          reject(new Error('Request body too large'));
+          req.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        if (!raw.trim()) return resolve({});
+        try {
+          resolve(JSON.parse(raw));
+        } catch {
+          reject(new Error('Invalid JSON payload'));
+        }
+      });
+      req.on('error', reject);
+    });
+  }
+
+  // Strip dangerous prototype pollution keys & run active intrusion detection on JSON payload
+  if (parsed && typeof parsed === 'object') {
+    if (Object.prototype.hasOwnProperty.call(parsed, '__proto__') || Object.prototype.hasOwnProperty.call(parsed, 'constructor')) {
+      recordSecurityIncident(db, {
+        severity: 'critical',
+        category: 'PROTOTYPE_POLLUTION',
+        clientIp: req.__ksgIp || getClientIp(req),
+        requestMethod: req.method || 'POST',
+        requestPath: req.__ksgPathname || req.url || '',
+        summary: `Blocked PROTOTYPE_POLLUTION attempt on ${req.method || 'POST'} ${req.__ksgPathname || req.url || ''}`,
+        autoActionTaken: 'Blocked malicious JSON keys (403) and logged security incident',
+      });
+      const err = new Error('Malicious payload rejected by KSG Security Engine (PROTOTYPE_POLLUTION).');
+      err.statusCode = 403;
+      throw err;
+    }
+    const threat = inspectPayloadForAttack(db, {
+      ip: req.__ksgIp || getClientIp(req),
+      method: req.method || 'POST',
+      pathname: req.__ksgPathname || req.url || '',
+      rawUrl: '',
+      bodyObj: parsed,
+    });
+    if (threat?.detected) {
+      const err = new Error(`Request blocked by KSG Intrusion Defense (${threat.category}). Incident logged.`);
+      err.statusCode = 403;
+      throw err;
     }
   }
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    let total = 0;
-    req.on('data', (chunk) => {
-      total += chunk.length;
-      if (total > maxBytes) {
-        reject(new Error('Request body too large'));
-        req.destroy();
-        return;
-      }
-      chunks.push(chunk);
-    });
-    req.on('end', () => {
-      const raw = Buffer.concat(chunks).toString('utf8');
-      if (!raw.trim()) return resolve({});
-      try {
-        resolve(JSON.parse(raw));
-      } catch {
-        reject(new Error('Invalid JSON payload'));
-      }
-    });
-    req.on('error', reject);
-  });
+
+  return parsed;
 }
 
 function getClientIp(req) {
@@ -149,35 +221,43 @@ function getAuthenticatedUser(req, urlObj) {
   }
   if (!token || revokedTokens.has(token)) return null;
 
+  const verifiedSigned = verifySignedSessionToken(token);
   const session = db
     .prepare("SELECT token, user_id, expires_at FROM auth_sessions WHERE token = ? AND expires_at > datetime('now')")
     .get(token);
 
   let user = null;
   if (session) {
+    // If token is HMAC-signed, also enforce global session_epoch!
+    if (token.startsWith('ksg1.') && !verifiedSigned) return null;
     user = db
       .prepare(
-        `SELECT u.id, u.email, u.full_name, u.phone, u.staff_number, u.campus_id, u.designation, u.department, u.is_active,
+        `SELECT u.id, u.email, u.full_name, u.phone, u.staff_number, u.campus_id, u.designation, u.department, u.is_active, u.token_version,
                 c.name as campus_name, c.code as campus_code, c.min_payment_percentage
            FROM users u
            LEFT JOIN campuses c ON c.id = u.campus_id
           WHERE u.id = ? AND u.is_active = 1`
       )
       .get(session.user_id);
+    if (user && verifiedSigned && Number(verifiedSigned.ver || 1) !== Number(user.token_version || 1)) {
+      return null;
+    }
   } else {
     // Stateless HMAC-signed token fallback for seamless serverless scaling / cold starts on Vercel
-    const verified = verifySignedSessionToken(token);
-    if (!verified) return null;
+    if (!verifiedSigned) return null;
     user = db
       .prepare(
-        `SELECT u.id, u.email, u.full_name, u.phone, u.staff_number, u.campus_id, u.designation, u.department, u.is_active,
+        `SELECT u.id, u.email, u.full_name, u.phone, u.staff_number, u.campus_id, u.designation, u.department, u.is_active, u.token_version,
                 c.name as campus_name, c.code as campus_code, c.min_payment_percentage
            FROM users u
            LEFT JOIN campuses c ON c.id = u.campus_id
           WHERE (u.id = ? OR lower(u.email) = lower(?)) AND u.is_active = 1
           LIMIT 1`
       )
-      .get(verified.uid, verified.email);
+      .get(verifiedSigned.uid, verifiedSigned.email);
+    if (user && Number(verifiedSigned.ver || 1) !== Number(user.token_version || 1)) {
+      return null;
+    }
   }
   if (!user) return null;
 
@@ -567,12 +647,10 @@ function notifyRoleUsersInCampus(campusId, roleCode, { title, message, eventType
 }
 
 async function handleRequest(req, res) {
+  res.__ksgReq = req;
   if (req.method === 'OPTIONS') {
-    res.writeHead(204, {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-    });
+    const corsCheck = isAllowedOrigin(req);
+    res.writeHead(corsCheck.allowed ? 204 : 403, buildSecurityHeaders(req));
     res.end();
     return;
   }
@@ -587,24 +665,116 @@ async function handleRequest(req, res) {
   const method = req.method || 'GET';
   const ip = getClientIp(req);
   const PUBLIC_APP_URL = resolvePublicAppUrl(req);
+  req.__ksgIp = ip;
+  req.__ksgPathname = pathname;
 
   try {
+    // 1. Strict Origin / CSRF protection on state-changing requests
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+      const originCheck = isAllowedOrigin(req);
+      if (!originCheck.allowed) {
+        recordSecurityIncident(db, {
+          severity: 'high',
+          category: 'CSRF_ORIGIN_MISMATCH',
+          clientIp: ip,
+          requestMethod: method,
+          requestPath: pathname,
+          summary: `Blocked cross-origin mutation from untrusted origin ${originCheck.origin}`,
+          autoActionTaken: 'Rejected with 403 Forbidden',
+        });
+        return sendJson(res, 403, { error: 'Forbidden: Cross-site request origin not permitted.' });
+      }
+    }
+
+    // 2. Self-Protection: Reject quarantined / auto-banned attacker IPs immediately
+    //    (Admins on localhost/trusted recovery can still manage via authenticated /api/security/* only if unblocked)
+    const quarantined = isIpQuarantined(db, ip);
+    if (quarantined) {
+      return sendJson(res, 403, {
+        error: 'Access temporarily quarantined by KSG Automated Intrusion Defense due to malicious activity.',
+        code: 'IP_QUARANTINED',
+      });
+    }
+
+    // 3. Sliding-Window Rate Limiting (per-IP & per-endpoint tier)
+    const rate = checkRateLimit(ip, pathname, method);
+    res.__ksgRateHeaders = rate.headers;
+    if (!rate.allowed) {
+      recordSecurityIncident(db, {
+        severity: 'medium',
+        category: 'RATE_LIMIT_EXCEEDED',
+        clientIp: ip,
+        requestMethod: method,
+        requestPath: pathname,
+        summary: `Rate limit exceeded on tier '${rate.tier}' (${rate.limit} req/window)`,
+        autoActionTaken: `Throttled with 429 Too Many Requests (Retry-After ${rate.retryAfterSec}s)`,
+      });
+      return sendJson(
+        res,
+        429,
+        { error: `Too many requests. Please wait ${rate.retryAfterSec} seconds before retrying.` },
+        { 'Retry-After': String(rate.retryAfterSec) }
+      );
+    }
+
+    // 4. Active URL & Query Application-Layer WAF (SQLi, XSS, Path Traversal, Secret Probes)
+    const urlThreat = inspectPayloadForAttack(db, {
+      ip,
+      method,
+      pathname,
+      rawUrl: `${pathname}${urlObj.search}`,
+    });
+    if (urlThreat?.detected) {
+      return sendJson(res, 403, {
+        error: `Request blocked by KSG Intrusion Defense (${urlThreat.category}).`,
+        incident_id: urlThreat.incidentId,
+      });
+    }
+
+    // 5. Emergency Lockdown Circuit Breaker (freezes signing/admin writes during active breach containment)
+    const defenseState = getSecurityDefenseState(db);
+    if (defenseState.lockdown_enabled && isBlockedByLockdown(pathname, method)) {
+      return sendJson(res, 503, {
+        error: 'System is currently in Emergency Self-Defense Lockdown Mode. High-privilege writes and signing are paused while public verification remains online.',
+        code: 'EMERGENCY_LOCKDOWN',
+        reason: defenseState.lockdown_reason,
+      });
+    }
+
     // ========================================================================
-    // HEALTH & PUBLIC ENDPOINTS
+    // HEALTH & PUBLIC ENDPOINTS (EDGE CDN CACHEABLE FOR 1,000,000+ USERS!)
     // ========================================================================
     if (pathname === '/api/health' && method === 'GET') {
       const identity = getInstitutionalSigningIdentity();
-      return sendJson(res, 200, {
-        status: 'ok',
-        provider: 'local_sqlite_pilot',
-        signing_mode: identity.isDemoCertificate ? 'pilot_demo_x509' : 'institutional_ca_x509',
-        signing_fingerprint: identity.fingerprint,
-      });
+      return sendJson(
+        res,
+        200,
+        {
+          status: 'ok',
+          provider: 'local_sqlite_pilot',
+          signing_mode: identity.isDemoCertificate ? 'pilot_demo_x509' : 'institutional_ca_x509',
+          signing_fingerprint: identity.fingerprint,
+          lockdown_enabled: Boolean(defenseState.lockdown_enabled),
+          security_shield: 'active',
+        },
+        {
+          'Cache-Control': 'public, max-age=15, s-maxage=60, stale-while-revalidate=300',
+          'CDN-Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
+        }
+      );
     }
 
     if (pathname === '/api/public/campuses' && method === 'GET') {
       const campuses = db.prepare('SELECT id, code, name, location, is_active, is_pilot FROM campuses ORDER BY is_pilot DESC, name ASC').all();
-      return sendJson(res, 200, { campuses });
+      return sendJson(
+        res,
+        200,
+        { campuses },
+        {
+          'Cache-Control': 'public, max-age=60, s-maxage=300, stale-while-revalidate=3600',
+          'CDN-Cache-Control': 'public, s-maxage=300, stale-while-revalidate=3600',
+        }
+      );
     }
 
     // Public Certificate Verification by Serial or QR (ZERO PII leaked!)
@@ -660,7 +830,7 @@ async function handleRequest(req, res) {
          VALUES (?, ?, ?, 'valid', ?, ?, ?)`
       ).run(uuid(), cert.id, cert.serial_number, via, ip, req.headers['user-agent'] || '');
 
-      return sendJson(res, 200, {
+      const validVerifyPayload = {
         is_valid: true,
         verification_status: 'Authentic & Digitally Signed',
         serial_number: cert.serial_number,
@@ -685,6 +855,34 @@ async function handleRequest(req, res) {
         signing_cert_fingerprint: cert.signing_cert_fingerprint,
         signing_cert_subject: cert.signing_cert_subject,
         pdf_sha256_hash: cert.pdf_sha256_hash,
+      };
+
+      const etag = `"ksg-cert-${crypto
+        .createHash('sha256')
+        .update(`${cert.serial_number}:${cert.pdf_sha256_hash || cert.signed_at}`)
+        .digest('hex')
+        .slice(0, 20)}"`;
+
+      if (req.headers['if-none-match'] === etag) {
+        res.writeHead(
+          304,
+          buildSecurityHeaders(req, {
+            ETag: etag,
+            'Cache-Control': 'public, max-age=60, s-maxage=3600, stale-while-revalidate=86400',
+            'CDN-Cache-Control': 'public, s-maxage=3600, stale-while-revalidate=86400',
+            'Vercel-CDN-Cache-Control': 'public, s-maxage=3600, stale-while-revalidate=86400',
+          })
+        );
+        res.end();
+        return;
+      }
+
+      // Finalized dual-signed certificates are immutable -> serve from Vercel Global Edge CDN for 1M+ concurrent scans!
+      return sendJson(res, 200, validVerifyPayload, {
+        ETag: etag,
+        'Cache-Control': 'public, max-age=60, s-maxage=3600, stale-while-revalidate=86400',
+        'CDN-Cache-Control': 'public, s-maxage=3600, stale-while-revalidate=86400',
+        'Vercel-CDN-Cache-Control': 'public, s-maxage=3600, stale-while-revalidate=86400',
       });
     }
 
@@ -768,12 +966,75 @@ async function handleRequest(req, res) {
         }
       }
 
-      if (!user || !verifyPassword(password, user.password_hash)) {
+      // Check progressive brute-force lockout before password verification
+      if (user?.locked_until) {
+        const unlockTime = new Date(user.locked_until.replace(' ', 'T') + (user.locked_until.includes('Z') ? '' : 'Z')).getTime();
+        if (Number.isFinite(unlockTime) && unlockTime > Date.now()) {
+          const minsLeft = Math.max(1, Math.ceil((unlockTime - Date.now()) / 60_000));
+          db.prepare(
+            'INSERT INTO security_login_attempts (id, identifier, client_ip, succeeded, reason) VALUES (?, ?, ?, 0, ?)'
+          ).run(uuid(), cleanId.toLowerCase(), ip, 'account_locked');
+          return sendJson(res, 423, {
+            error: `Account temporarily locked due to repeated failed login attempts. Try again in ${minsLeft} minute(s) or contact System Admin.`,
+            code: 'ACCOUNT_LOCKED',
+          });
+        }
+      }
+
+      // Constant-time password check (prevents timing-based user enumeration)
+      const passwordValid = user ? verifyPassword(password, user.password_hash) : verifyPassword(password, DUMMY_PASSWORD_HASH) && false;
+
+      if (!user || !passwordValid) {
+        db.prepare(
+          'INSERT INTO security_login_attempts (id, identifier, client_ip, succeeded, reason) VALUES (?, ?, ?, 0, ?)'
+        ).run(uuid(), cleanId.toLowerCase(), ip, 'invalid_credentials');
+
+        if (user) {
+          const maxFails = Number(defenseState.max_failed_logins || 5);
+          const lockMins = Number(defenseState.lockout_minutes || 15);
+          const nextFails = Number(user.failed_login_attempts || 0) + 1;
+          if (nextFails >= maxFails) {
+            const lockedUntil = new Date(Date.now() + lockMins * 60_000).toISOString().replace('T', ' ').slice(0, 19);
+            db.prepare("UPDATE users SET failed_login_attempts = ?, locked_until = ?, updated_at = datetime('now') WHERE id = ?").run(
+              nextFails,
+              lockedUntil,
+              user.id
+            );
+            recordSecurityIncident(db, {
+              severity: 'high',
+              category: 'BRUTE_FORCE_LOCKOUT',
+              clientIp: ip,
+              actorUserId: user.id,
+              requestMethod: 'POST',
+              requestPath: pathname,
+              summary: `Account ${user.email} automatically locked for ${lockMins}m after ${nextFails} consecutive failed login attempts`,
+              evidence: { failed_attempts: nextFails },
+              autoActionTaken: `Locked account for ${lockMins} minutes`,
+            });
+            return sendJson(res, 423, {
+              error: `Too many failed login attempts. Account locked for ${lockMins} minutes to protect against brute-force attack.`,
+              code: 'ACCOUNT_LOCKED',
+            });
+          } else {
+            db.prepare("UPDATE users SET failed_login_attempts = ?, updated_at = datetime('now') WHERE id = ?").run(nextFails, user.id);
+          }
+        }
         return sendJson(res, 401, { error: 'Invalid credentials. Please verify your email/registration number and password.' });
       }
       if (!user.is_active) {
-        return sendJson(res, 403, { error: 'Account is deactivated. Contact KSG ICT Administration.' });
+        return sendJson(res, 403, { error: 'Account is deactivated or quarantined. Contact KSG System Administration.' });
       }
+
+      // Reset brute-force counters on valid authentication
+      db.prepare(
+        "UPDATE users SET failed_login_attempts = 0, locked_until = NULL, last_login_at = datetime('now'), last_login_ip = ? WHERE id = ?"
+      ).run(ip, user.id);
+      db.prepare('INSERT INTO security_login_attempts (id, identifier, client_ip, succeeded, reason) VALUES (?, ?, ?, 1, ?)').run(
+        uuid(),
+        cleanId.toLowerCase(),
+        ip,
+        'authenticated'
+      );
 
       const token = issueSessionToken(user);
       const expiresAt = new Date(Date.now() + 1000 * 60 * 60 * 12).toISOString().replace('T', ' ').slice(0, 19);
@@ -2606,6 +2867,7 @@ async function handleRequest(req, res) {
     // Campus Director Single or Bulk Approve -> Forward to Lower Kabete HQ Head of Certificate Production
     if (pathname === '/api/director/decide' && method === 'POST') {
       if (!hasRole(user, 'director')) {
+        recordPrivilegeViolation(db, { user, ip, method, pathname, detail: 'Unauthorized attempt to invoke Campus Director approval' });
         return sendJson(res, 403, { error: 'Forbidden: Only the Campus Director may approve or reject campus certificate submissions.' });
       }
       const b = await readBody(req);
@@ -2970,6 +3232,7 @@ async function handleRequest(req, res) {
     // STAGE 2 (Lower Kabete): Senior Director, Academic Affairs approves & applies SDAA signature -> forwards to Director General
     if (pathname === '/api/lower-kabete/sdaa/decide' && method === 'POST') {
       if (!hasRole(user, 'senior_director_academic')) {
+        recordPrivilegeViolation(db, { user, ip, method, pathname, detail: 'Unauthorized attempt to invoke SDAA signature' });
         return sendJson(res, 403, { error: 'Forbidden: Only the Senior Director, Academic Affairs may apply the Academic Affairs approval and signature.' });
       }
       const b = await readBody(req);
@@ -3082,6 +3345,7 @@ async function handleRequest(req, res) {
     // STAGE 3 (Lower Kabete): Director General Final Approval -> Dual-Signed PDF (SDAA + DG) -> Release to Participant Portal!
     if (pathname === '/api/lower-kabete/dg/decide' && method === 'POST') {
       if (!hasRole(user, 'director_general')) {
+        recordPrivilegeViolation(db, { user, ip, method, pathname, detail: 'Unauthorized attempt to invoke Director General final signing' });
         return sendJson(res, 403, { error: 'Forbidden: Exclusive Director General authority is required for final certificate approval and release.' });
       }
       const b = await readBody(req);
@@ -4145,10 +4409,186 @@ async function handleRequest(req, res) {
       return sendJson(res, 200, { logs: db.prepare(sql).all(...params) });
     }
 
+    // ========================================================================
+    // SYSTEM ADMIN SECURITY OPERATIONS CENTER (SOC) & SELF-DEFENSE CONTROLS
+    // ========================================================================
+    if (pathname === '/api/security/status' && method === 'GET') {
+      if (!hasRole(user, 'admin')) {
+        recordPrivilegeViolation(db, { user, ip, method, pathname, detail: 'Non-admin probed Security Operations Center' });
+        return sendJson(res, 403, { error: 'Restricted to System Administrators.' });
+      }
+      const state = getSecurityDefenseState(db);
+      const blockedIps = db
+        .prepare("SELECT * FROM security_blocked_ips WHERE is_permanent = 1 OR expires_at IS NULL OR expires_at > datetime('now') ORDER BY blocked_at DESC LIMIT 100")
+        .all();
+      const lockedAccounts = db
+        .prepare("SELECT id, email, full_name, failed_login_attempts, locked_until, is_active FROM users WHERE (locked_until IS NOT NULL AND locked_until > datetime('now')) OR is_active = 0 ORDER BY updated_at DESC LIMIT 50")
+        .all();
+      const recentIncidents = db
+        .prepare('SELECT * FROM security_incidents ORDER BY created_at DESC LIMIT 40')
+        .all();
+      const incidentSummary = db
+        .prepare("SELECT severity, COUNT(*) as count FROM security_incidents WHERE created_at >= datetime('now', '-1 day') GROUP BY severity")
+        .all();
+      const auditIntegrity = verifyAuditHashChain(db);
+
+      return sendJson(res, 200, {
+        defense_state: state,
+        blocked_ips: blockedIps,
+        locked_accounts: lockedAccounts,
+        recent_incidents: recentIncidents,
+        incident_summary_24h: incidentSummary,
+        audit_integrity: auditIntegrity,
+      });
+    }
+
+    if (pathname === '/api/security/integrity' && method === 'GET') {
+      if (!hasRole(user, 'admin')) return sendJson(res, 403, { error: 'Forbidden' });
+      const auditIntegrity = verifyAuditHashChain(db);
+      const signedCerts = db
+        .prepare("SELECT id, serial_number, pdf_storage_path, pdf_sha256_hash, cryptographic_signature FROM certificates WHERE status IN ('Approved and Digitally Signed','Certificate Available for Download') AND signed_at IS NOT NULL")
+        .all();
+
+      let certsVerified = 0;
+      let certsMissingOrTampered = 0;
+      const compromisedCerts = [];
+
+      for (const c of signedCerts) {
+        const hasSig = Boolean(c.pdf_sha256_hash && c.cryptographic_signature);
+        let fileMatches = true;
+        if (c.pdf_storage_path) {
+          const full = getCertificateFilePath(c.pdf_storage_path);
+          if (fs.existsSync(full)) {
+            const check = verifyPdfSha256(fs.readFileSync(full), c.pdf_sha256_hash);
+            fileMatches = check.matches;
+          }
+        }
+        if (hasSig && fileMatches) {
+          certsVerified += 1;
+        } else {
+          certsMissingOrTampered += 1;
+          compromisedCerts.push(c.serial_number);
+        }
+      }
+
+      writeAudit({
+        actorUserId: user.id,
+        actorName: user.full_name,
+        actorRole: 'admin',
+        campusId: user.campus_id,
+        action: 'SECURITY_INTEGRITY_AUDIT_RUN',
+        entityType: 'security',
+        newValues: { audit_chain_valid: auditIntegrity.chain_valid, certs_verified: certsVerified, certs_tampered: certsMissingOrTampered },
+        ip,
+      });
+
+      return sendJson(res, 200, {
+        audit_integrity: auditIntegrity,
+        certificates_integrity: {
+          total_signed: signedCerts.length,
+          verified: certsVerified,
+          tampered_or_invalid: certsMissingOrTampered,
+          compromised_serials: compromisedCerts,
+        },
+        checked_at: new Date().toISOString(),
+      });
+    }
+
+    if (pathname === '/api/security/lockdown' && method === 'POST') {
+      if (!hasRole(user, 'admin')) return sendJson(res, 403, { error: 'Only System Administrators may toggle Emergency Lockdown.' });
+      const b = await readBody(req);
+      const enabled = Boolean(b.enabled);
+      const reason = String(b.reason || (enabled ? 'Manual Emergency Lockdown activated by System Administrator' : 'Lockdown lifted after security review')).trim();
+      const next = updateSecurityDefenseState(
+        db,
+        {
+          lockdown_enabled: enabled,
+          lockdown_reason: enabled ? reason : null,
+          lockdown_triggered_at: enabled ? new Date().toISOString() : null,
+          lockdown_triggered_by: enabled ? user.full_name : null,
+        },
+        user.id
+      );
+      writeAudit({
+        actorUserId: user.id,
+        actorName: user.full_name,
+        actorRole: 'admin',
+        campusId: user.campus_id,
+        action: enabled ? 'SECURITY_EMERGENCY_LOCKDOWN_ENABLED' : 'SECURITY_EMERGENCY_LOCKDOWN_LIFTED',
+        entityType: 'security',
+        newValues: { enabled, reason },
+        ip,
+      });
+      return sendJson(res, 200, { ok: true, defense_state: next });
+    }
+
+    if (pathname === '/api/security/revoke-all-sessions' && method === 'POST') {
+      if (!hasRole(user, 'admin')) return sendJson(res, 403, { error: 'Only System Administrators may globally revoke sessions.' });
+      const current = getSecurityDefenseState(db);
+      const nextEpoch = Number(current.session_epoch || 1) + 1;
+      updateSecurityDefenseState(db, { session_epoch: nextEpoch }, user.id);
+      db.prepare('DELETE FROM auth_sessions').run();
+
+      // Issue a brand-new session token in the new epoch for the Admin performing the emergency rotation
+      const freshAdminToken = issueSessionToken(user);
+      const expiresAt = new Date(Date.now() + 1000 * 60 * 60 * 12).toISOString().replace('T', ' ').slice(0, 19);
+      db.prepare('INSERT INTO auth_sessions (token, user_id, expires_at) VALUES (?, ?, ?)').run(freshAdminToken, user.id, expiresAt);
+
+      writeAudit({
+        actorUserId: user.id,
+        actorName: user.full_name,
+        actorRole: 'admin',
+        campusId: user.campus_id,
+        action: 'SECURITY_GLOBAL_SESSION_REVOCATION',
+        entityType: 'security',
+        newValues: { new_session_epoch: nextEpoch },
+        ip,
+      });
+      return sendJson(res, 200, { ok: true, session_epoch: nextEpoch, fresh_admin_token: freshAdminToken });
+    }
+
+    if (pathname === '/api/security/block-ip' && method === 'POST') {
+      if (!hasRole(user, 'admin')) return sendJson(res, 403, { error: 'Forbidden' });
+      const b = await readBody(req);
+      const targetIp = String(b.ip_address || '').trim();
+      if (!targetIp) return sendJson(res, 400, { error: 'ip_address is required.' });
+      quarantineIp(db, {
+        ip: targetIp,
+        reason: String(b.reason || 'Blocked manually by System Admin').trim(),
+        threatScore: 100,
+        durationMinutes: Number(b.duration_minutes || 1440),
+        isPermanent: Boolean(b.is_permanent),
+        blockedBy: user.full_name,
+      });
+      writeAudit({ actorUserId: user.id, actorName: user.full_name, actorRole: 'admin', campusId: user.campus_id, action: 'SECURITY_IP_BLOCKED', entityType: 'security_blocked_ips', entityId: targetIp, ip });
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (pathname === '/api/security/unblock-ip' && method === 'POST') {
+      if (!hasRole(user, 'admin')) return sendJson(res, 403, { error: 'Forbidden' });
+      const b = await readBody(req);
+      const targetIp = String(b.ip_address || '').trim();
+      if (!targetIp) return sendJson(res, 400, { error: 'ip_address is required.' });
+      db.prepare('DELETE FROM security_blocked_ips WHERE ip_address = ?').run(targetIp);
+      writeAudit({ actorUserId: user.id, actorName: user.full_name, actorRole: 'admin', campusId: user.campus_id, action: 'SECURITY_IP_UNBLOCKED', entityType: 'security_blocked_ips', entityId: targetIp, ip });
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (pathname === '/api/security/unlock-user' && method === 'POST') {
+      if (!hasRole(user, 'admin')) return sendJson(res, 403, { error: 'Forbidden' });
+      const b = await readBody(req);
+      const targetUserId = String(b.user_id || '').trim();
+      if (!targetUserId) return sendJson(res, 400, { error: 'user_id is required.' });
+      db.prepare("UPDATE users SET is_active = 1, failed_login_attempts = 0, locked_until = NULL, updated_at = datetime('now') WHERE id = ?").run(targetUserId);
+      writeAudit({ actorUserId: user.id, actorName: user.full_name, actorRole: 'admin', campusId: user.campus_id, action: 'SECURITY_USER_UNLOCKED', entityType: 'users', entityId: targetUserId, ip });
+      return sendJson(res, 200, { ok: true });
+    }
+
     return sendJson(res, 404, { error: `API route not found: ${method} ${pathname}` });
   } catch (err) {
     console.error('[KSG API Error]', err);
-    return sendJson(res, 500, { error: err instanceof Error ? err.message : 'Internal server error' });
+    const code = Number(err?.statusCode || 500);
+    return sendJson(res, code, { error: err instanceof Error ? err.message : 'Internal server error' });
   }
 }
 

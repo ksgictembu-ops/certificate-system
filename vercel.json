@@ -8,15 +8,44 @@
   },
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/index?__api_path=$1" },
+    { "source": "/.env", "destination": "/api/index?__api_path=.env" },
+    { "source": "/.env.(.*)", "destination": "/api/index?__api_path=.env.$1" },
+    { "source": "/.git/(.*)", "destination": "/api/index?__api_path=.git/$1" },
+    { "source": "/wp-admin", "destination": "/api/index?__api_path=wp-admin" },
+    { "source": "/wp-admin/(.*)", "destination": "/api/index?__api_path=wp-admin/$1" },
+    { "source": "/wp-login.php", "destination": "/api/index?__api_path=wp-login.php" },
+    { "source": "/phpmyadmin", "destination": "/api/index?__api_path=phpmyadmin" },
+    { "source": "/phpmyadmin/(.*)", "destination": "/api/index?__api_path=phpmyadmin/$1" },
+    { "source": "/xmlrpc.php", "destination": "/api/index?__api_path=xmlrpc.php" },
     { "source": "/((?!api/).*)", "destination": "/index.html" }
   ],
   "headers": [
     {
+      "source": "/assets/(.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
+      ]
+    },
+    {
+      "source": "/images/(.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=86400, s-maxage=604800, stale-while-revalidate=86400" }
+      ]
+    },
+    {
       "source": "/(.*)",
       "headers": [
+        { "key": "Strict-Transport-Security", "value": "max-age=63072000; includeSubDomains; preload" },
         { "key": "X-Content-Type-Options", "value": "nosniff" },
         { "key": "X-Frame-Options", "value": "DENY" },
-        { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" }
+        { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
+        { "key": "Permissions-Policy", "value": "camera=(), microphone=(), geolocation=(), payment=(), usb=()" },
+        { "key": "Cross-Origin-Opener-Policy", "value": "same-origin" },
+        { "key": "X-DNS-Prefetch-Control", "value": "off" },
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self' https://*.supabase.co wss://*.supabase.co; frame-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests"
+        }
       ]
     }
   ]

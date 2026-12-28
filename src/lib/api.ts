@@ -860,4 +860,107 @@ export const api = {
     const resp = await localFetch<{ logs: AuditLogItem[] }>(`/api/audit-logs?${sp.toString()}`);
     return resp.logs;
   },
+
+  // --- ADMIN SECURITY OPERATIONS CENTER (SOC) & SELF-DEFENSE ---
+  async getSecurityStatus() {
+    return localFetch<{
+      defense_state: {
+        lockdown_enabled: boolean;
+        lockdown_reason: string | null;
+        lockdown_triggered_at: string | null;
+        lockdown_triggered_by: string | null;
+        session_epoch: number;
+        auto_lockdown_threshold: number;
+        max_failed_logins: number;
+        lockout_minutes: number;
+      };
+      blocked_ips: Array<{
+        ip_address: string;
+        reason: string;
+        threat_score: number;
+        blocked_at: string;
+        expires_at: string | null;
+        is_permanent: number | boolean;
+        blocked_by: string;
+      }>;
+      locked_accounts: Array<{
+        id: string;
+        email: string;
+        full_name: string;
+        failed_login_attempts: number;
+        locked_until: string | null;
+        is_active: number | boolean;
+      }>;
+      recent_incidents: Array<{
+        id: string;
+        severity: string;
+        category: string;
+        client_ip: string | null;
+        request_method: string | null;
+        request_path: string | null;
+        summary: string;
+        auto_action_taken: string | null;
+        created_at: string;
+      }>;
+      incident_summary_24h: Array<{ severity: string; count: number }>;
+      audit_integrity: {
+        checked_entries: number;
+        chain_valid: boolean;
+        broken_entries: number;
+        first_broken_id: string | null;
+        latest_hash: string | null;
+      };
+    }>('/api/security/status');
+  },
+
+  async runSecurityIntegrityAudit() {
+    return localFetch<{
+      audit_integrity: {
+        checked_entries: number;
+        chain_valid: boolean;
+        broken_entries: number;
+        first_broken_id: string | null;
+        latest_hash: string | null;
+      };
+      certificates_integrity: {
+        total_signed: number;
+        verified: number;
+        tampered_or_invalid: number;
+        compromised_serials: string[];
+      };
+      checked_at: string;
+    }>('/api/security/integrity');
+  },
+
+  async toggleSecurityLockdown(enabled: boolean, reason?: string) {
+    return localFetch<{ ok: boolean; defense_state: Record<string, unknown> }>('/api/security/lockdown', {
+      method: 'POST',
+      body: JSON.stringify({ enabled, reason }),
+    });
+  },
+
+  async revokeAllSessionsGlobally() {
+    const resp = await localFetch<{ ok: boolean; session_epoch: number; fresh_admin_token?: string }>(
+      '/api/security/revoke-all-sessions',
+      { method: 'POST', body: '{}' }
+    );
+    if (resp.fresh_admin_token) {
+      setStoredToken(resp.fresh_admin_token);
+    }
+    return resp;
+  },
+
+  async unblockSecurityIp(ip_address: string) {
+    return localFetch<{ ok: boolean }>('/api/security/unblock-ip', {
+      method: 'POST',
+      body: JSON.stringify({ ip_address }),
+    });
+  },
+
+  async unlockSecurityUser(user_id: string) {
+    return localFetch<{ ok: boolean }>('/api/security/unlock-user', {
+      method: 'POST',
+      body: JSON.stringify({ user_id }),
+    });
+  },
 };
